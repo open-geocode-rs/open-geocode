@@ -37,7 +37,7 @@ const STAC: &str = "https://stac.overturemaps.org/";
 const ASSETS: &str = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/";
 const CALENDAR: &str = "https://docs.overturemaps.org/release-calendar.json";
 pub(in crate::builder) const PUBLICATION_POLICY: u8 = 5;
-const CACHE_VERSION: u8 = 3;
+const CACHE_VERSION: u8 = 4;
 const SHARED_PIN_MIN_ROWS: u32 = 25;
 const DUCKDB_MIB_PER_WORKER: usize = 64;
 const DUCKDB_MIN_MIB: usize = 256;
@@ -312,6 +312,7 @@ fn query(urls: &[String], bounds: &[[f64; 4]], engine: &Engine) -> String {
          SET read_ahead_depth=0;
          COPY (
              SELECT id, ST_X(geometry) AS lon, ST_Y(geometry) AS lat, names, basic_category,
+                    taxonomy.hierarchy AS taxonomy,
                     confidence, operating_status, shared_pins.x IS NOT NULL AS shared_pin,
                     list_transform(sources, lambda source: {{
                         'property': source.property, 'dataset': source.dataset, 'licence': source.license
@@ -807,6 +808,7 @@ struct RawPlace {
     lat: Option<f64>,
     names: Option<Names>,
     basic_category: Option<String>,
+    taxonomy: Option<Vec<String>>,
     confidence: Option<f64>,
     operating_status: Option<String>,
     shared_pin: bool,
@@ -1124,15 +1126,26 @@ impl RawPlace {
                 prominence: Default::default(),
                 wikidata: None,
                 brand,
-                details: PoiDetails::stated(
-                    Contact::stated(self.phone, self.website, self.email),
-                    None,
-                ),
+                details: PoiDetails {
+                    contact: Contact::stated(self.phone, self.website, self.email),
+                    tags: cuisine_tag(self.taxonomy.as_deref().unwrap_or_default())
+                        .into_iter()
+                        .collect(),
+                    ..PoiDetails::default()
+                }
+                .kept(),
                 gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             },
         })
     }
+}
+
+fn cuisine_tag(taxonomy: &[String]) -> Option<String> {
+    taxonomy.iter().rev().find_map(|kind| {
+        let tag = format!("cuisine={}", kind.strip_suffix("_restaurant")?);
+        crate::categories::states(&tag).then_some(tag)
+    })
 }
 
 fn category(value: &str) -> Option<&'static str> {
@@ -1757,6 +1770,38 @@ mod tests {
         assert_eq!(report.closed_or_low_confidence, 2);
         assert_eq!(report.unsupported_category, 1);
         assert_eq!(report.candidates, 3);
+    }
+
+    #[test]
+    fn a_restaurant_keeps_the_closest_cuisine_the_catalog_names() {
+        let cuisine = |taxonomy: &[&str]| {
+            let mut row = feature();
+            row["basic_category"] = json!("restaurant");
+            row["taxonomy"] = json!(taxonomy);
+            let place = decode(row, &mut Report::default()).expect("a place");
+            place.record.tags().to_vec()
+        };
+        let asian = ["food_and_drink", "restaurant", "asian_restaurant"];
+        assert_eq!(
+            cuisine(
+                &[
+                    &asian[..],
+                    &["southeast_asian_restaurant", "thai_restaurant"]
+                ]
+                .concat()
+            ),
+            ["cuisine=thai"]
+        );
+        assert_eq!(
+            cuisine(&[&asian[..], &["southeast_asian_restaurant"]].concat()),
+            ["cuisine=asian"]
+        );
+        assert_eq!(
+            cuisine(&["food_and_drink", "restaurant", "bar_and_grill_restaurant"]),
+            ["cuisine=bar_and_grill"]
+        );
+        assert!(cuisine(&["food_and_drink", "restaurant", "theme_restaurant"]).is_empty());
+        assert!(cuisine(&[]).is_empty());
     }
 
     #[test]

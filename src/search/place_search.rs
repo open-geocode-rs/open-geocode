@@ -19,12 +19,18 @@ enum PlaceOrder {
     TypedInCountry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OfPois {
+    Any,
+    Linked,
+}
+
 impl PlaceSearch<'_> {
     pub(super) fn place_point(
         &self,
         words: &str,
         focus: Option<[f64; 2]>,
-        prefix: bool,
+        pois: Option<OfPois>,
         typed_places: &TypedPlaces<'_>,
     ) -> Result<PlacePoint> {
         let wide = [Layer::Country, Layer::Region, Layer::District].map(Layer::as_str);
@@ -43,8 +49,14 @@ impl PlaceSearch<'_> {
                     (prominence.importance, known_abroad(prominence.rank()))
                 }))
         };
+        let known = |hit: &TextSearchHit| -> Result<bool> {
+            Ok(pois != Some(OfPois::Linked)
+                || records
+                    .prominence(hit.record_id)?
+                    .is_some_and(|prominence| prominence.linked))
+        };
         let placement = |hit: &TextSearchHit| typed_places.placement(hit);
-        let first = || -> Result<Option<(TextSearchHit, bool)>> {
+        let first = || -> Result<Option<(TextSearchHit, bool, bool)>> {
             let mut best: Option<(PointKey, TextSearchHit)> = None;
             for hit in self.places_by_name_keeping(
                 words,
@@ -53,7 +65,10 @@ impl PlaceSearch<'_> {
                 NAMED_PLACES_WINDOW,
                 true,
             )? {
-                if wide.contains(&hit.record.layer.as_str()) || hit.record.point.is_none() {
+                if wide.contains(&hit.record.layer.as_str())
+                    || hit.record.point.is_none()
+                    || !known(&hit)?
+                {
                     continue;
                 }
                 let own = search_key(&hit.record.name) == typed;
@@ -69,14 +84,14 @@ impl PlaceSearch<'_> {
                     best = Some((key, hit));
                 }
             }
-            Ok(best.map(|((_, exact, (_, abroad), ..), hit)| (hit, exact && abroad)))
+            Ok(best.map(|((_, exact, (_, abroad), ..), hit)| (hit, exact, exact && abroad)))
         };
         let point = |hit: &TextSearchHit| hit.record.point.map(|point| [point.lon, point.lat]);
         let tokens = autocomplete_query_tokens(typed.as_deref().unwrap_or_default());
         let named = |hit: &TextSearchHit| -> Result<bool> {
-            Ok((prefix && name_starts_as(&hit.record.name, &tokens, false)) || exact(hit)?)
+            Ok((pois.is_some() && name_starts_as(&hit.record.name, &tokens, false)) || exact(hit)?)
         };
-        let mut near = None;
+        let (mut near, mut around) = (None, false);
         if let Some([lon, lat]) = focus {
             let mut hits = Vec::new();
             for hit in self.places_by_name_keeping(
@@ -90,13 +105,18 @@ impl PlaceSearch<'_> {
             }
             hits.sort_by_key(|(placement, _)| *placement);
             for (_, hit) in &hits {
-                if wide.contains(&hit.record.layer.as_str()) || !named(hit)? {
+                if wide.contains(&hit.record.layer.as_str()) || !named(hit)? || !known(hit)? {
                     continue;
                 }
                 if let Some(point) = point(hit)
                     && haversine_m(lon, lat, point[0], point[1]) <= BIAS_RADIUS_M
                 {
                     near = Some(point);
+                    let bounds = records.summary(hit.record_id)?.bbox;
+                    around = super::reach::is_place(&hit.record.layer)
+                        && bounds.is_some_and(|[west, south, east, north]| {
+                            (west..=east).contains(&lon) && (south..=north).contains(&lat)
+                        });
                     break;
                 }
             }
@@ -107,11 +127,16 @@ impl PlaceSearch<'_> {
         };
         Ok(PlacePoint {
             near,
+            around,
             known_abroad: known
                 .as_ref()
-                .filter(|(_, abroad)| *abroad)
-                .and_then(|(hit, _)| point(hit)),
-            known: known.as_ref().and_then(|(hit, _)| point(hit)),
+                .filter(|(_, _, abroad)| *abroad)
+                .and_then(|(hit, ..)| point(hit)),
+            called_so: known
+                .as_ref()
+                .filter(|(_, exact, _)| *exact)
+                .and_then(|(hit, ..)| point(hit)),
+            known: known.as_ref().and_then(|(hit, ..)| point(hit)),
         })
     }
 
@@ -678,7 +703,7 @@ impl PlaceSearch<'_> {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
         limit: usize,
-        streets: bool,
+        little_known_too: bool,
     ) -> Result<Vec<TextSearchHit>> {
         let Some(key) = search_key(query_text) else {
             return Ok(Vec::new());
@@ -695,8 +720,11 @@ impl PlaceSearch<'_> {
         let mut hits = Vec::with_capacity(found.len());
         for (mut hit, by_name) in found {
             if !self.completion.documents.queries.places {
-                let street = streets && hit.record.layer == Layer::Street.as_str();
-                if !(by_name.exact && (by_name.known || street)) {
+                let layer = hit.record.layer.as_str();
+                let kept = by_name.known
+                    || little_known_too
+                        && (reach::is_place(layer) || layer == Layer::Street.as_str());
+                if !(by_name.exact && kept) {
                     continue;
                 }
                 let split = Tokens::new(query_text).breaks.contains(&true);
@@ -922,7 +950,8 @@ impl PlaceSearch<'_> {
         context: &[String],
         except: &[Layer],
     ) -> Result<Vec<(TextSearchHit, ByName)>> {
-        let words = key.split_whitespace().collect::<Vec<_>>();
+        let as_indexed = expand_address_abbreviations(key);
+        let words = as_indexed.split_whitespace().collect::<Vec<_>>();
         if words.is_empty() {
             return Ok(Vec::new());
         }
@@ -1385,7 +1414,7 @@ fn place_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::test_corpus::*;
+    use crate::{record::PoiDetails, search::test_corpus::*};
 
     #[test]
     fn splitting_a_name_requires_a_common_atom_across_all_of_its_parts() -> Result<()> {
@@ -1663,12 +1692,15 @@ mod tests {
     fn finds_the_nearest_pois_of_a_category() {
         let places = TextSearcher::open(&*PLACES).expect("searcher").places();
 
-        let ids = |category: &str, bbox| {
+        let ids = |category: &'static str, bbox| {
             places
-                .of_categories(
-                    &[category],
-                    Some(([4.89, 52.37], BIAS_RADIUS_M)),
-                    5,
+                .of_kinds(
+                    OfKinds {
+                        kinds: &[Kind::from(category)],
+                        name: "",
+                        around: Some(([4.89, 52.37], BIAS_RADIUS_M)),
+                        limit: 5,
+                    },
                     &[],
                     bbox,
                     &places.request(),
@@ -1691,11 +1723,65 @@ mod tests {
         assert_eq!(ids("amenity pharmacy", Some(amsterdam)), ["osm:node:701"]);
         assert!(
             places
-                .category_count(&["amenity fast_food"])
+                .count_of_kinds(&[Kind::from("amenity fast_food")])
                 .expect("count")
                 > 0
         );
         assert_eq!(ids("amenity fast_food", None), ["osm:node:706"]);
+    }
+
+    #[test]
+    fn each_kind_in_the_catalog_finds_every_place_with_its_tags_and_no_other() {
+        let stated = crate::categories::every_kind()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|kind| {
+                let category = match kind.category.split_once(' ') {
+                    Some((key, value)) => format!("{key}:{value}"),
+                    None => format!("{}:yes", kind.category),
+                };
+                (kind, category)
+            })
+            .collect::<Vec<_>>();
+        let dir = corpus("search-every-kind", |writer| {
+            for (at, (kind, category)) in stated.iter().enumerate() {
+                let east = 4.0 + at as f64 * 1e-4;
+                let mut record = poi(at as i64 + 1, "Somewhere", category, [east, 52.0]);
+                record.details = PoiDetails {
+                    tags: kind.tags.to_vec(),
+                    ..PoiDetails::default()
+                }
+                .kept();
+                writer.add(&Record::Poi(record), None).expect("place");
+            }
+        });
+        let places = TextSearcher::open(&*dir).expect("searcher").places();
+        for (kind, _) in &stated {
+            let found = places
+                .of_kinds(
+                    OfKinds {
+                        kinds: &[*kind],
+                        name: "",
+                        around: None,
+                        limit: stated.len(),
+                    },
+                    &[],
+                    None,
+                    &places.request(),
+                )
+                .expect("places of a kind")
+                .into_iter()
+                .map(|hit| hit.record.id)
+                .collect::<std::collections::BTreeSet<_>>();
+            let wanted = stated
+                .iter()
+                .enumerate()
+                .filter(|(_, (other, category))| kind.is_of(category, other.tags))
+                .map(|(at, _)| format!("osm:node:{}", at + 1))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(found, wanted, "{kind:?}");
+            assert!(places.count_of_kinds(&[*kind]).expect("count") >= wanted.len() as u64);
+        }
     }
 
     #[test]
@@ -1727,13 +1813,13 @@ mod tests {
 
         let from_seattle = searcher
             .place_search(&Request::new(Budget::DEFAULT))
-            .place_point("amsterdam", Some([-122.33, 47.61]), false, &unstated)
+            .place_point("amsterdam", Some([-122.33, 47.61]), None, &unstated)
             .expect("place");
         assert_eq!(from_seattle.near, None);
         assert_eq!(from_seattle.known, Some([4.89, 52.37]));
         let from_bozeman = searcher
             .place_search(&Request::new(Budget::DEFAULT))
-            .place_point("amsterdam", Some([-111.2, 45.7]), false, &unstated)
+            .place_point("amsterdam", Some([-111.2, 45.7]), None, &unstated)
             .expect("place");
         assert_eq!(from_bozeman.near, Some([-111.3, 45.8]));
     }
@@ -1749,7 +1835,7 @@ mod tests {
         let near = |words| {
             searcher
                 .place_search(&Request::new(Budget::DEFAULT))
-                .place_point(words, Some([-82.01, 42.0]), false, &unstated)
+                .place_point(words, Some([-82.01, 42.0]), None, &unstated)
                 .expect("place")
                 .near
         };

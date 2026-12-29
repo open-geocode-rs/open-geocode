@@ -194,13 +194,13 @@ impl PackReverseGeocoder {
         limit: usize,
         budget: u64,
         within: impl Fn(f64, f64) -> bool,
-        accept: impl Fn(&str) -> bool,
+        kinds: &[crate::categories::Kind],
     ) -> Result<Option<Vec<RowIndex>>> {
         let records = self.pack.records();
         Ok(self
             .spatial
             .poi_candidates_where(lon, lat, radius_m, limit, budget, |record_id, lon, lat| {
-                Ok(within(lon, lat) && records.poi_category_is(record_id, &accept)?)
+                Ok(within(lon, lat) && records.poi_is_of(record_id, kinds)?)
             })?
             .map(|candidates| {
                 candidates
@@ -309,8 +309,7 @@ impl PackReverseGeocoder {
                 .map(|candidate| self.address_at(options, candidate, &mut seeded.clone()))
                 .collect::<Result<Vec<_>>>()?,
             Layer::Poi => self
-                .spatial
-                .poi_candidates(lon, lat, options.radius_m, limit)?
+                .named_pois(options, limit)?
                 .iter()
                 .map(|candidate| self.poi_at(options, candidate, &mut seeded.clone()))
                 .collect::<Result<Vec<_>>>()?,
@@ -777,15 +776,30 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
-        let Some(candidate) = self
-            .spatial
-            .poi_candidates(options.lon, options.lat, options.radius_m, 1)?
-            .into_iter()
-            .next()
-        else {
+        let Some(candidate) = self.named_pois(options, 1)?.into_iter().next() else {
             return Ok(None);
         };
         self.poi_at(options, &candidate, located)
+    }
+
+    fn named_pois(
+        &self,
+        options: GeocodeOptions,
+        limit: usize,
+    ) -> Result<Vec<spatial_index::PointCandidate>> {
+        let records = self.pack.records();
+        let GeocodeOptions {
+            lon, lat, radius_m, ..
+        } = options;
+        let near = self.spatial.poi_candidates_where(
+            lon,
+            lat,
+            radius_m,
+            limit,
+            u64::MAX,
+            |record_id, _, _| records.poi_is_named(record_id),
+        )?;
+        Ok(near.unwrap_or_default())
     }
 
     fn poi_at(

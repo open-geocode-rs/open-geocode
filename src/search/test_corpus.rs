@@ -1544,7 +1544,7 @@ pub(super) fn street_summary() -> Summary {
         brand: None,
         contact: None,
         opening_hours: None,
-        cuisine: Vec::new(),
+        tags: Vec::new(),
         bbox: None,
         timezone: None,
         street_postcode: None,

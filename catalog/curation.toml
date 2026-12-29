@@ -488,7 +488,7 @@ boundary = ["national_park", "protected_area"]
 building = "*"
 club = "*"
 craft = "*"
-emergency = ["ambulance_station", "lifeguard", "mountain_rescue"]
+emergency = ["ambulance_station", "defibrillator", "lifeguard", "mountain_rescue"]
 healthcare = "*"
 highway = ["bus_stop", "rest_area", "services"]
 historic = "*"
@@ -503,13 +503,14 @@ shop = "*"
 tourism = "*"
 
 [places.never]
-why = "Street furniture and fittings: a name on one says what it is (\"Bench\", \"Bin 4\"), not a place to find. Kept out as the hand-written lists did before the presets."
+why = "Street furniture and fittings: a name on one says what it is (\"Bench\", \"Bin 4\"), not a place to find. Kept out as the hand-written lists did before the presets, or kept without that name where `nameless` lists them too."
 ids = [
   "amenity/atm",
   "amenity/bbq",
   "amenity/bench",
   "amenity/bicycle_parking",
   "amenity/clock",
+  "amenity/compressed_air",
   "amenity/drinking_water",
   "amenity/fountain",
   "amenity/grit_bin",
@@ -529,6 +530,7 @@ ids = [
   "amenity/waste_disposal",
   "amenity/water_point",
   "amenity/watering_place",
+  "emergency/defibrillator",
   "leisure/bleachers",
   "leisure/firepit",
   "leisure/outdoor_seating",
@@ -546,9 +548,54 @@ ids = [
   "tourism/information/terminal",
 ]
 
+[places.nameless]
+why = "What people go to whichever one it is: they ask for the nearest, not for one by its name, and most have none (131 of the 140 toilets of Washington, 419 of its 468 playgrounds). One that is open to everyone is a place without a name too. Benches, bins and car parks are left out: they are everywhere, and a car park without a name says nothing about who may use it."
+ids = [
+  "amenity/atm",
+  "amenity/bbq",
+  "amenity/bicycle_rental",
+  "amenity/bicycle_repair_station",
+  "amenity/charging_station",
+  "amenity/compressed_air",
+  "amenity/drinking_water",
+  "amenity/fuel",
+  "amenity/luggage_locker",
+  "amenity/parcel_locker",
+  "amenity/post_box",
+  "amenity/public_bookcase",
+  "amenity/recycling",
+  "amenity/shower",
+  "amenity/toilets",
+  "amenity/water_point",
+  "emergency/defibrillator",
+  "leisure/dog_park",
+  "leisure/fitness_station",
+  "leisure/picnic_table",
+  "leisure/pitch",
+  "leisure/playground",
+  "tourism/picnic_site",
+  "tourism/viewpoint",
+]
+
 [places.needs_wikidata]
 why = "A named house or block of flats is no place people look up: the Netherlands holds about 19,500 named buildings of the generic presets. One linked to Wikidata is known beyond its street."
 ids = ["building"]
+
+# --- Words people type --------------------------------------------------
+
+[sought.never]
+why = "Organic Maps or the iD schema gives these words to a kind of place, and at least three searches of POISS that are the word alone were answered with another."
+
+[sought.never.words]
+de = ["geschäft", "unterkunft"]
+en = ["beverages", "dispensary"]
+
+# --- Plural endings ----------------------------------------------------
+# Wikidata lists few or no Turkish plurals. The two forms of the ending are those of every Turkish grammar:
+# Goksel and Kerslake, Turkish: A Comprehensive Grammar (2005), section 8.1.1.
+
+[endings]
+tr = [["", "ler"], ["", "lar"]]
 
 # --- OpenAddresses licences ---------------------------------------------
 

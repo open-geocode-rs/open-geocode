@@ -3494,7 +3494,7 @@ pub(super) mod tests {
         let typed = searcher.typed_places(query, &[], &request).expect("typed");
         let mut suggestions =
             suggest(&searcher, &searcher.places(), &options, &typed).expect("suggest");
-        typed.place(&mut suggestions).expect("place");
+        typed.place(&mut suggestions, [0, 0]).expect("place");
         assert_eq!(
             suggestions
                 .first()

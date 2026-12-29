@@ -177,6 +177,34 @@ Without `lang` it is `26 Carrer de l'Almirall Cadarso`, and `lang=es,ca` returns
 Street names come from the `name:<lang>` tags of OpenStreetMap.
 A pack built before og stored them still opens, and its streets keep their local names until you rebuild it.
 
+## Kinds of place and chains
+
+While someone types, `/autocomplete` lists only addresses and places called what is typed.
+A search that lists many places at once comes beside them in `searches`, so it never takes the row of an address.
+Show each as a row to pick, and send the `text` of the picked one to `/places` as `q`, with the same `focus`.
+
+`type` says what the search lists:
+
+- `chain` lists the branches of a chain, such as `Tim Hortons`, nearest first around `focus`.
+  It comes first, and only when there is a `focus` or a `bbox` that reaches at most 50 km from its middle, a branch is among the `features`, and at least two branches are within 50 km.
+  A branch is a place with that brand in the map data, or one with the same name and category.
+- `category` lists a kind of place, such as `pharmacy`, `vegan restaurant` or `restaurant leiden`, nearest first around `focus`.
+  A place that has the typed words as its name comes before them when it is near or well known there.
+  There is one, or up to two when the words are in none of og's lists and it has to guess.
+  og leaves out a kind that has no place within 50 km of `focus`, or of the town the text names.
+
+og leaves out `searches` when there is none to offer.
+`/places` returns at most 50 places, so move `focus` with the map to list branches further away.
+
+```json
+{
+  "searches": [
+    { "type": "chain", "text": "Pharmasave" },
+    { "type": "category", "text": "pharmacy" }
+  ]
+}
+```
+
 ## Score and confidence
 
 - `score` ranks results within one response, highest first.

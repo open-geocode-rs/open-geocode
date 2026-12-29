@@ -34,6 +34,29 @@ pub struct ForwardCollection {
     /// comes from.
     pub geocoding: ForwardGeocoding,
     pub features: Vec<ForwardFeature>,
+    /// Searches that the typed text may become: a chain first, then a kind of
+    /// place. `/autocomplete` offers them, a chain only when there is a `focus`
+    /// or a `bbox` that reaches at most 50 km from its middle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searches: Vec<Search>,
+}
+
+/// A search offered beside the results while it is typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Search {
+    #[serde(rename = "type")]
+    pub lists: SearchType,
+    /// The whole search, to send to `/places` as `q`.
+    pub text: String,
+}
+
+/// What a search lists: the places of a `category`, such as pharmacies, or
+/// the branches of a `chain`, such as Tim Hortons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchType {
+    Category,
+    Chain,
 }
 
 /// A GeoJSON FeatureCollection answering `/reverse`.
@@ -824,6 +847,7 @@ pub fn forward_collection(
             attribution,
         },
         features,
+        searches: Vec::new(),
     })
 }
 
@@ -902,7 +926,7 @@ fn is_language_code(code: &str) -> bool {
 }
 
 fn localize_names(
-    names: &[(String, String)],
+    named_in: impl Fn(&str) -> Option<String>,
     languages: &Languages,
     name: &mut String,
     local_name: &mut Option<String>,
@@ -911,14 +935,14 @@ fn localize_names(
     let Some((first, others)) = languages.codes().split_first() else {
         return;
     };
-    if let Some((_, named)) = name_as(names, first)
-        && named != name.as_str()
+    if let Some(named) = named_in(first)
+        && named != *name
     {
-        *local_name = Some(std::mem::replace(name, named.to_string()));
+        *local_name = Some(std::mem::replace(name, named));
     }
     let found = others
         .iter()
-        .filter_map(|code| Some((code.clone(), name_as(names, code)?.1.to_string())))
+        .filter_map(|code| Some((code.clone(), named_in(code)?)))
         .collect::<BTreeMap<_, _>>();
     if !found.is_empty() {
         translations.get_or_insert_default().extend(found);
@@ -1010,8 +1034,9 @@ fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed
 }
 
 fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
+    let names = pack.names_of_area(area);
     localize_names(
-        pack.names_of_area(area),
+        |code| name_as(names, code).map(|(_, name)| name.to_string()),
         languages,
         &mut area.name,
         &mut area.local_name,
@@ -1034,7 +1059,7 @@ fn localize_common(
     if !keep_name {
         if let Some(record_id) = common.record_id.filter(|_| !of_street) {
             localize_names(
-                pack.names_by_language(record_id),
+                |code| pack.name_in(record_id, code),
                 languages,
                 &mut common.name,
                 &mut common.local_name,
@@ -1861,7 +1886,7 @@ fn common(
         } else {
             summary.timezone
         },
-        cuisine: summary.cuisine,
+        cuisine: crate::record::cuisines(&summary.tags),
         street_postcode: summary.street_postcode,
         zcta_postcode,
         building: summary.building,

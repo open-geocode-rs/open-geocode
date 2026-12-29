@@ -181,7 +181,10 @@ fn write_pack(dir: &Path) {
                         at_e7: [-790_050_000, 429_995_000],
                         kind: "main".to_string(),
                     }],
-                    cuisine: vec!["coffee_shop".to_string(), "french".to_string()],
+                    tags: vec![
+                        "cuisine=coffee_shop".to_string(),
+                        "cuisine=french".to_string(),
+                    ],
                 })),
                 source: SourceProvenance::osm(ObjectType::Way, 11),
                 ..poi(11, "Queen Bakery", "shop:bakery", [-79.005, 43.0])

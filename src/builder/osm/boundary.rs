@@ -25,8 +25,8 @@ use crate::{
     record::chain::{ChainArea, name_chain},
     record::context::{AdminContextTuple, RecordContext},
     record::{
-        Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, Prominence, Record,
-        SourceProvenance, place_rank,
+        ADMIN_LEVEL, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, Prominence,
+        Record, SourceProvenance, place_rank,
     },
     util::{
         fold::search_key,
@@ -595,7 +595,7 @@ impl BoundarySet {
                             .cloned()
                             .collect(),
                         place_type: match (boundary.admin_level, &boundary.place_type) {
-                            (Some(level), _) => format!("admin_level:{level}"),
+                            (Some(level), _) => format!("{ADMIN_LEVEL}{level}"),
                             (None, Some(place)) => place.clone(),
                             (None, None) => "area".to_string(),
                         },
@@ -917,6 +917,10 @@ impl BoundarySet {
         self.per_boundary(boundary_record_ids, |boundary| {
             boundary.default_language.clone()
         })
+    }
+
+    pub(crate) fn town_ranks(&self, boundary_record_ids: &[RowIndex]) -> Vec<(RowIndex, u8)> {
+        self.per_boundary(boundary_record_ids, BuiltBoundary::town_rank)
     }
 
     pub(crate) fn extents(&self, boundary_record_ids: &[RowIndex]) -> Vec<(RowIndex, Extent)> {

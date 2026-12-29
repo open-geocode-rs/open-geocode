@@ -42,7 +42,7 @@ use crate::{
 };
 
 pub const TEXT_SECTION_PREFIX: &str = "text/";
-pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 17;
+pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 18;
 pub(crate) const POSTCODE_AREA_RADIUS_M: f64 = 10_000.0;
 
 const MIN_INDEX_MEMORY_BYTES: usize = 16 << 20;
@@ -102,6 +102,7 @@ pub(crate) const HOUSE_NUMBER_FIELD: &str = "house_number";
 pub(crate) const RANK_POSTCODE_FIELD: &str = "rank_postcode";
 pub(crate) const AREA_POSTCODE_FIELD: &str = "area_postcode";
 pub(crate) const COUNTRY_CODE_FIELD: &str = "country_code";
+const KIND_FIELD: &str = "kind";
 pub(crate) const MIN_LON_FIELD: &str = "min_lon";
 pub(crate) const MIN_LAT_FIELD: &str = "min_lat";
 pub(crate) const MAX_LON_FIELD: &str = "max_lon";
@@ -321,6 +322,7 @@ pub struct Fields {
     pub rank_postcode: Field,
     pub area_postcode: Field,
     pub country_code: Field,
+    pub kind: Field,
     pub min_lon: Field,
     pub min_lat: Field,
     pub max_lon: Field,
@@ -414,6 +416,7 @@ pub struct Document {
     pub rank_postcodes: Vec<String>,
     pub area_postcode: Option<String>,
     pub country_code: Option<String>,
+    pub kinds: Vec<String>,
     pub extent: Option<Extent>,
     pub name_words: Option<u64>,
     pub place_rank: Option<u8>,
@@ -789,6 +792,7 @@ impl Fields {
             rank_postcode: schema.get_field(RANK_POSTCODE_FIELD)?,
             area_postcode: schema.get_field(AREA_POSTCODE_FIELD)?,
             country_code: schema.get_field(COUNTRY_CODE_FIELD)?,
+            kind: schema.get_field(KIND_FIELD)?,
             min_lon: schema.get_field(MIN_LON_FIELD)?,
             min_lat: schema.get_field(MIN_LAT_FIELD)?,
             max_lon: schema.get_field(MAX_LON_FIELD)?,
@@ -910,6 +914,9 @@ impl Fields {
         }
         if let Some(country) = &projected.country_code {
             document.add_text(self.country_code, country);
+        }
+        for kind in &projected.kinds {
+            document.add_text(self.kind, kind);
         }
         if let (Some(street), Some(number)) = (self.parcel_street, self.parcel_number)
             && projected.layers.iter().any(|layer| layer == PARCEL_LAYER)
@@ -1100,6 +1107,11 @@ impl Document {
             builder.name(name);
         }
         builder.add_content_text(&poi.category);
+        let (key, value) = poi.category.split_once(':').unwrap_or((&poi.category, ""));
+        builder.projected.kinds = [key.to_string(), format!("{key}={value}")]
+            .into_iter()
+            .chain(poi.tags().iter().cloned())
+            .collect();
         if let Some(brand) = &poi.brand {
             builder.add_content_text(&brand.name);
             builder.add_optional_autocomplete_text(Some(&brand.name));
@@ -1303,6 +1315,7 @@ fn build_schema() -> (Schema, Fields) {
         COUNTRY_CODE_FIELD,
         exact_string_options().set_fast(Some("raw")),
     );
+    let kind = builder.add_text_field(KIND_FIELD, exact_string_options());
     let min_lon = builder.add_i64_field(MIN_LON_FIELD, FAST);
     let min_lat = builder.add_i64_field(MIN_LAT_FIELD, FAST);
     let max_lon = builder.add_i64_field(MAX_LON_FIELD, FAST);
@@ -1348,6 +1361,7 @@ fn build_schema() -> (Schema, Fields) {
         rank_postcode,
         area_postcode,
         country_code,
+        kind,
         min_lon,
         min_lat,
         max_lon,

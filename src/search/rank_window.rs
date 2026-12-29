@@ -758,13 +758,9 @@ impl SegmentFocus {
     }
 
     pub(super) fn nearness(&self, doc: DocId) -> u8 {
-        let Some([min_lon, min_lat, max_lon, max_lat]) = self.extent.extent(doc) else {
-            return 0;
-        };
-        let [lon, lat] = self.focus;
-        let lon = lon.clamp(dequantize(min_lon), dequantize(max_lon));
-        let lat = lat.clamp(dequantize(min_lat), dequantize(max_lat));
-        FOCUS_BANDS_M.len() as u8 - focus_band(haversine_m(self.focus[0], self.focus[1], lon, lat))
+        self.extent
+            .distance_m(doc, self.focus)
+            .map_or(0, |away| FOCUS_BANDS_M.len() as u8 - focus_band(away))
     }
 }
 

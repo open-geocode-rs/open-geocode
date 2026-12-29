@@ -906,6 +906,7 @@ The handler makes it with `TextSearcher::request`, and no stage makes its own.
 A question passes through up to a dozen lookups, such as the place typed alone, the places in an area and the addresses, and `Request::for_a_lookup` gives each the whole budget.
 So what a lookup finds never depends on what an earlier one spent, and a lookup shares its count with the stages and calls inside it.
 A respelling asks them all again, at most four times and only while nothing was found.
+Telling what is asked for from where reads the text once for each of at most sixteen splits, and once more for each respelling, and `typed_places_within` keeps all of that within the budget of the addresses typed.
 Each text is read once for addresses and once for places, since the two read it with different dictionaries.
 A lookup walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
 A walk adds what it read to the lookup's count every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no lookup walks more than `MAX_WALKED` plus 4,096.
@@ -1172,7 +1173,8 @@ The row it takes is that of the last address, street or place listed, never a to
 
 A text that is itself the word for a kind of place, such as hospital in the language spoken there, keeps the places whose names begin so before a street of that name, which keeps its row.
 Without a location only a street typed in full is moved, since a street somewhere in the world that begins with some letters says nothing.
-A text with a house number at its start is left as it is, because its houses and streets come first already.
+A text with a house number at its start keeps its houses first, with one exception in `seat_typed_name_before_houses`.
+A place whose whole name was typed comes before a house whose street is still being typed, so "7 eleven" is the shop before 7 Eleventh Street, and "7 eleventh st" is the house.
 
 Rejected.
 
@@ -1192,7 +1194,8 @@ With the rules above it too, a suggestion for a text cut short took 4.7 ms inste
 
 Tests in `src/http/server.rs` give made-up streets in Latin, Cyrillic, Greek, Arabic, Devanagari and Chinese script nearer places that hold their words, known and unknown.
 They type each street in full, in every short form the lists have, without its direction in a sample of every language's directions, and by its first letters.
-One more checks that a town never loses its row to a street.
+One more checks that a town never loses its row to a street, and one that a place typed in full comes before a house whose street is half typed.
+Another names streets by words for a kind of place from every part of the list, and checks that each keeps its row without leading.
 
 ### A typed name finds the town or famous place before a nearby namesake
 
@@ -3274,7 +3277,7 @@ Rejected.
 
 Where. `nearest_of_category` in `src/http/server.rs`.
 
-A query that only names a kind of place, such as pharmacy or apotheek, returns the nearest of that kind whatever their names.
+In `/places`, a query that only names a kind of place, such as pharmacy or apotheek, returns the nearest of that kind whatever their names.
 A place near the caller named as typed, such as Subway, still answers, so a brand that is also a category word keeps its meaning.
 What else matched fills the rest.
 A stated place may narrow the kind, as in "restaurant vlissingen", and the kind named comes before the wider group it belongs to, so a hotel precedes a camp site.
@@ -3292,6 +3295,513 @@ Rejected.
 Evidence.
 
 Subway, pharmacy, apotheek, pike place versus a street in Auckland.
+
+### A kind of place is its category and the tags that set it apart
+
+Where. `Kind` in `src/categories.rs`, `kind_tags` in `catalog/catalog.py` and `src/builder/osm/poi.rs`, `KIND_FIELD` in `src/pack/text_index.rs`, `of_kinds` in `src/search/mod.rs` and `poi_is_of` in `src/pack/record_store.rs`.
+
+The catalog holds 987 presets in 672 categories, and 376 of the presets share 61 categories.
+Thai restaurant is `amenity=restaurant` with `cuisine=thai`, mosque is `amenity=place_of_worship` with `religion=muslim`, and tennis court is `leisure=pitch` with `sport=tennis`.
+The build keeps on each place every tag that some preset states or some word asks for, as `diet:vegan=yes`, and any value of a key that sets presets apart, so `cuisine=lebanese` is kept although no preset names it.
+A search for a kind asks for the category and all of its tags, in one exact index field.
+A place matches by any of its tags, so a station mapped as `public_transport=station` and `railway=station` is of both kinds.
+A preset inside a wider one asked for with it adds nothing, so food still means every restaurant.
+A place that states no cuisine is not offered as one: its name still finds it.
+When a map object and an imported place are one, the import adds only keys the object leaves unsaid.
+
+Rejected.
+
+- **Search by category alone and drop the tags.** Thai restaurant answered the nearest restaurant of any kitchen, mosque and synagogue answered churches, and tennis court answered a putting green.
+- **Add the tag values to the words of a place.** A street, a town or a name that holds the word thai or christian would match a kind.
+- **Fill a short answer with places that state no tag.** The caller cannot tell them from the ones that match.
+
+Evidence.
+
+Washington, DC, asked from its centre. Of named restaurants 86% state a cuisine there, 69% in Vermont, 64% in Luxembourg and 55% in a Dutch sample; of places of worship 99% state a religion.
+A test builds one place of each kind in the catalog and checks that each kind finds every place with its tags and no other.
+
+### A dish, a product or an errand asks for the kinds of place that have it
+
+Where. `wanted` in `src/categories.rs`, `nearest_of_category` in `src/http/server.rs`, `catalog/sought.tsv`, `map_words` in `catalog/catalog.py` and `[sought.never]` in `catalog/curation.toml`.
+
+People search for ramen, banh mi or a haircut, and no map names a kind of place that way.
+`sought.tsv` says in each language which kinds have the thing, in steps: every place of one step answers before the next step.
+Ramen is `cuisine=ramen`, then `cuisine=japanese`, each nearest first.
+Every phrase in it was typed by people: at least three searches of POISS, a published set of real searches, hold it, and at least a fifth of what answered them is of the kinds the line names.
+The other words for a kind are those map makers wrote for it, in the iD tagging schema and in Organic Maps, in 95 languages.
+POISS is in seven languages. In every other one a dish or a kitchen has the name Organic Maps gives it, such as 寿司 or Шаурма, with the steps that real searches gave the same dish.
+Those that people type for something else are left out by `[sought.never]`: beverages is no search for a drinks shop.
+A plural asks for what its singular asks for: bakeries, Museen and hôpitaux are bakery, Museum and hôpital.
+How plurals end is learned from the word forms of Wikidata, language by language, and only the endings of the languages said there are read.
+Turkish has too few word forms there, so its two endings come from a grammar.
+Letters that start a longer listed word are no plural, since that word is being typed.
+A phrase that names a shop or a maker asks for it before a kitchen that has the thing: asian grocery is a supermarket and winery a winery.
+A place nearby with the thing in its name stands in the first step when its category is one asked for, or when it sells food and a dish is asked for.
+So Lingerie Lucia, mapped as a clothes shop and no more, answers lingerie before a shop tagged for it in the next town.
+A word that is a kind's own name asks for that kind first where the list agrees: art gallery is a gallery, then a museum.
+A word for a whole group, such as sport, asks for the group only when it says nothing closer, so swimming pool does not end in gyms.
+The steps hold within 5 km, the reach of a town, and then beyond it, so a museum next door comes before a gallery 30 km away.
+A word can be two things: the sense told of the caller's country answers alone, then those of the languages said there.
+A word of no language said there still finds its places but does not lead, as with every kind word.
+The words split no names and correct no typing: only a whole query, or one with a place beside it, is looked up.
+
+Rejected.
+
+- **Write the list by hand.** 65,014 phrases written for og were in it, such as i need to pee. No real search in POISS begins with i need or i want. The 2,738 met three times or more were kept and the others are gone. That test only judged phrases already written, so camping site, in 171 real searches, was missing: 21 lines that people type often were added and passed the same test.
+- **Show the kinds in one list, nearest first.** The nearest sandwich shop stood before every Vietnamese restaurant for banh mi, though the answers POISS holds for it are the restaurant 74% of the time and the shop 10%.
+- **Fill up with plain restaurants when few places state the cuisine.** Jollof rice answered with every kitchen in town.
+- **Take every term of the presets.** Coffee is a term of restaurant. A term counts only where it is given to one kind and holds a name of it, as public toilet does.
+- **Read a phrase with one letter more as the phrase.** It read restrooms, and neither bakeries nor Museen nor hôpitaux, and in Persian no plural at all.
+- **Read the endings of every language everywhere.** Piccoli Trattoria in New York would be a mountain, from picco.
+- **List the plurals beside the singulars.** They are missing for most words in most languages, and the list would hold each word twice.
+
+Evidence.
+
+Shares are from POISS, 309,386 searches of points of interest in 7 languages (Maritan et al., EMNLP 2026).
+Half of its searches ask for a kind of place and half name one, so both have to work.
+Of the 739,026 different names of places on the maps of 19 cities, 273 are read as a plural of a phrase that is listed only in its singular, and of 216,725 street names 30 are.
+Most are signs such as Law Offices and Avocats. The others, such as the shops Coles and the district Barnes, are kept in front by the rule for names below.
+
+### What people go to whichever one it is needs no name
+
+Where. `[places.nameless]` in `catalog/curation.toml`, `name_and_category` in `src/builder/osm/poi.rs`, `kind_as_name` and `name_in` in `src/pack/mod.rs`, and `named_pois` in `src/reverse.rs`.
+
+Nobody looks for a toilet, a cash machine or a playground by its name, and most have none, so og held none of them and a search for one found nothing.
+The kinds people ask for by kind alone, wanting the nearest, are kept without a name when everyone may use them: `access` is absent, `yes`, `public`, `permissive` or `designated`.
+The scan passes over an object by its raw tags before it reads it, so that first look knows these kinds too, and a test holds it to every preset: what is a place is never passed over.
+Such a place is called by its kind, in the language of its country or the one asked for, and the Pack stores nothing for it.
+A name on street furniture says what it is, as in WC 3, so it is still not kept: a toilet is found by kind only.
+Two such places are never taken for one, since nothing but the kind tells them apart.
+`/reverse` answers with named places only, for a point is not said by the toilet next to it.
+
+Rejected.
+
+- **Keep every object without a name.** Benches, bins and private pools are most of them, and a restaurant without a name is often one nobody finished mapping.
+- **Keep car parks without a name.** They would be most of the new records (5,813 in Washington), and the map seldom says who may use them.
+- **Write the kind into the name while building.** A search for a street named Playground would match hundreds of them, and the name could be in one language only.
+
+Evidence.
+
+Of the places on the map that everyone may use, 131 of 140 toilets, 181 of 186 water taps and 419 of 468 playgrounds have no name in Washington, and 363 of 366, 148 of 153 and 1,417 of 1,500 in Luxembourg.
+Keeping them takes the Luxembourg Pack from 210,714 to 217,852 records and from 16,282,981 to 16,831,580 bytes, 3.4% more, and the Washington Pack from 169,035 to 171,138 records and from 11,397,195 to 11,615,821 bytes, 1.9% more.
+The Dutch Pack goes from 10,585,491 to 10,655,612 records and from 261,853,963 to 267,805,447 bytes, 2.3% more, in the same time.
+
+### A list of a kind holds the nearest places of it
+
+Where. `nearest_hits` in `src/search/near.rs` and `of_kinds` in `src/search/mod.rs`.
+
+Restaurant asked for in a town means the ones closest to the caller, in order, and a list that leaves one out cannot be told from one that does not.
+Every place of the kind within reach is measured from the columns of the text index, and records are read from the nearest outward until none left can be closer than those found.
+The 5 km of a town are looked through first, so a kind with thousands of places in a big city does not read the country around it.
+What a place is called and how well it is known say nothing here.
+
+Rejected.
+
+- **Rank them as text answers are ranked, in bands of distance.** All places within a band were equal there, so the words of the name chose which of them were kept: restaurant left out one 136 m away for one 488 m away.
+- **Read a longer list and sort it.** It moves the fault to kinds with more places than the list.
+
+Evidence.
+
+Luxembourg, asked at 20 points: of the 5 nearest pharmacies the list held 58%, of the 5 nearest toilets 54%.
+All of the 5, 10, 20 and 40 nearest are held now, for toilets, restaurants, playgrounds and pharmacies.
+A test places kinds of 12 to 900 places at random, named by the kind, by anything else or not at all, and compares every list with the distances measured one by one.
+
+### Words that say how or near me are read past, once, before anything is looked for
+
+Where. `as_meant` and `request_and_where` in `src/http/server.rs`, `plainer` in `src/categories.rs`, `catalog/asides.tsv` and `aside_words` in `catalog/catalog.py`.
+
+Nearest airport, starbucks nearby and restaurants open now ask for airport, starbucks and restaurants.
+Such words are of three sorts: `how` the place should be, that it is `here`, and what is asked `about` a place, such as reviews and opening hours.
+Each comes from a source: three or more searches of POISS begin or end with it, or it is what Organic Maps writes for near me, opening hours, phone, address or website in one of its languages.
+A word is `about` when two in five of the searches that hold it name one place.
+It counts only where its language is said, since avis is French for reviews and rents cars in Washington.
+A name leads beside such a word, as in bridges restaurant menu, and a kind is still a kind beside it.
+They are taken from the ends of a search one at a time, the last first, until what is left is a listed word or the start of the name or the brand of a place nearby, or nothing more can go.
+What is left is then answered as if it had been typed, by names, kinds and areas alike, so there is one path and the words change nothing.
+It keeps the signs it was typed with, so h&r block near me is the chain H&R Block.
+When nothing nearby is found that way, the place whose whole name or brand is what is left answers, however far it is: closest ikea is the nearest IKEA, even in another town.
+A search is left as typed when it names something as it stands: Best Buy, a street and its number, a name or a street nearby that starts so, or a town, as Best is in the Netherlands.
+Such a word is read past while it is being typed too: pizza near m is pizza near me with two letters to go, so the list stays the same at every letter.
+It is taken for one only at the very end of a search, when what is before it is a listed word or no name holds all that was typed, and not when a listed phrase starts so, since car w may become car wash.
+A joining word goes only when no word that says how is left, since it may belong to a name: a joins in Spanish and is the end of C&A.
+One that opens a search may be the start of a name, so it is read past only beside a word that says how, or when nothing is found with it, since de is the start of many Dutch names.
+
+A person who says the place is here has said where, so a word that is no brand and no town within reach describes the kind: choice hotels near me lists the hotels here.
+The phrase is read whole first, and by its longest part only when that says no kind.
+Without near me the same search gets no answer when the Pack holds no such town.
+
+What is exactly the name of a street nearby, or any name in any language of an area known from there, is that name: italie is Italy in French, and not a search for Italian food.
+A text no list holds, nor begins a listed phrase, is an area before it is a guess when an area known from there starts with it or is a typo from it: sheffeild is Sheffield.
+Only the names told in the languages spoken there count for that, so statin is a station in Ohio and not the start of Stati Uniti.
+An area is known from there when it is near, when it is a country, or when it is read about enough for its distance, by the same bands that rank places.
+A Pack built without page views takes a linked city for known everywhere, and no town.
+
+A listed word asks for the kind, unless a town or anything wider has it as its own name, or as its name in a language spoken there.
+It leads, and the places of the kind follow, when it is near, is a country, or is in the person's own country and known up to 5,000 km away.
+So Tours leads in France although tours is listed for travel agencies, and so do Essen and Zug at home.
+Known from there in any other way it is the third row, so Bar in Montenegro is found and does not come before the bars of Vienna.
+The line falls in a gap: of the towns that share a name with a listed word, Frankfurt, Münster, Essen, Tours, Fortaleza and Zug have an importance of 139 or more, and Spa, Bar, Temple, Marina and Casino one of 134 or less.
+The same towns are the place in hotel tours, which is a hotel in Tours and not a hotel that sells tours.
+A village of such a name comes after the kind, since who types hospital hardly means the village Hospital.
+The Pack keeps for every area the size of the settlement OpenStreetMap maps for it, in the section `town_ranks`, because its admin level does not tell: level 8 is a city in one place and a commune of 300 people in another.
+An area without such a settlement is taken for no town.
+All of these areas are looked up by their name and not taken from the list found nearby, since a Rue de Tours around the corner must not hide the city.
+
+A number at the start of a name is part of it when no house nearby answers to it, so 7-eleven is found while it is typed.
+A text of one or two letters, or two single ones as in H&M, finds only what is called exactly that, and does so beside near me and beside a kind too.
+A kind word of a language not spoken there yields to the table when that is sure of another kind: glass is Swedish for ice cream, and says nothing of it in Washington.
+A kind word of a language not spoken there stands behind the places nearby whose names start with it: porto is a harbour in Italian, and Porto Marina a restaurant in Eindhoven.
+
+Rejected.
+
+- **Write the words by hand.** Of 561 such words written for 7 languages, 233 were met in three real searches, and those for 50 more languages could not be checked at all.
+- **Strip the words where a kind is looked up only.** Names were searched with near me still in them: of 100 chains in Washington, 22 came first when asked for near me.
+- **Read near me as an area.** ME was taken for the initials of one, which found the chain by chance, and a chain beside nearest or open now found nothing.
+- **Look for a place of that name first and read past the words after.** Some shop starts with best, top or open in every city, and restaurants were listed around it.
+- **Take whole words only as a name.** While a street is typed its last word is half there, and of 439 half-typed Dutch names and streets 15 fewer were answered right.
+- **Drop an unknown word whether or not the person says it is here.** Pharmacy beside a town that is not known would list the pharmacies around the caller.
+
+Evidence.
+
+Of 309,386 real searches, near me ends 19,522, nearby 11,431 and in der Nähe 5,954.
+The 100 chains with the most places on each map were asked for in seven ways: the name alone, with near me, nearest, open now or best and nearby around it, and with the word for their kind.
+The first answer was a place of the chain in 212 of 632 searches in Washington before and in all 632 now, in 147 and 580 of 602 in Luxembourg, and in 130 and 574 of 584 in Amsterdam.
+
+### A place that is named comes before the places of a kind
+
+Where. `Typed::is_the_name_of`, `of_a_place_named`, `is_signed_as` and `nearest_branch_first` in `src/http/server.rs`.
+
+Falafel Inc restaurant names one restaurant, and a list of the nearest restaurants is no answer to it.
+Half of the real searches name a place, so no search for a kind may push one down.
+The rule is in one place and looks at the words that were typed: a place leads when each of them is a word of its name or its brand, a typo of one, or a word of where it stands, as in walmart boothwyn.
+It holds for a place close by with no word more in its name than was typed, and for one further off when the words of its name alone surely ask for no kind.
+The last word may be unfinished, so the place leads while it is typed too.
+A word may be two of the name's written as one, so mcdonalds is McDonald's and mcdonalds in alphen aan den rijn lists its branches there.
+Beside a word for a kind, a place wholly called the rest leads whatever it is mapped as, and one called so in part only when it is of that kind.
+Two things make it the place to look around instead: a word such as near between the two, or a place close by of that name that Wikidata knows and that is neither a chain nor of that kind.
+Each alone is enough, since a bus stop, a ticket shop and a bicycle dock carry the name of a landmark that Wikidata knows.
+So hotel near union station and hotel union station list the hotels around the station, and restaurant near quillmart the restaurants around the nearest Quillmart.
+The search box lists names, so there the station itself is the suggestion, and the search beside it is for the hotels around it.
+A word such as near does not say which side of it the place stands on, since languages differ, so a chain is looked for beside a town or a place Wikidata knows first, and beside any other only when that finds nothing.
+So cass art in farringdon is the art shop there and not the station beside the shop.
+It is looked for in the index among the places of that kind only, so the station Legazpi is found although a neighbourhood, a café and six stops have the same name, and it stays before the stations that lie inside that neighbourhood.
+The other branches of its brand follow it, so oficina caixabank lists the banks after the office.
+So shell gas station lists the Shells before the other stations, and walmart pharmacy near me lists the Walmarts, which are mapped as supermarkets.
+One ordinary word is no such name unless it is a chain or a place of the kind: public swimming pools does not list the car parks called Public.
+A name that is a kind word itself counts there only when it is a brand or Wikidata knows the place.
+A name that is a kind word too is the name when no place nearby is both kinds: courtyard hotel is the chain Courtyard, and pizza restaurant is no search for &pizza.
+A kind that is only a guess never comes before what is found by name in the town that was typed: maastricht orangerie is Hotel d'Orangerie, though orangerie alone is read as a bakery.
+A word that stands in no listed phrase is a name, so beside a listed kind it leads at any distance to a place of that kind with every word in its name, as ziekenhuis bethesda does.
+A word is no misspelt kind while its letters open the name of a place nearby, since that name is being typed.
+It is taken for a misspelt word only of a language said there: piccoli is no picco in New York.
+Beside near me, a word the table is unsure of is the name of a place nearby when it is one but for a typo, as armoury is the 69th Regiment Armory.
+A place nearby whose name holds every word typed, the last one perhaps unfinished, comes before any guess: comptoir gé is Le Comptoir général and no jeweller.
+A guess, from the spelling or from the letters, hides no place called just that but for the words that only join, at any distance: boerenschuur is De Boerenschuur and no boat rental.
+It hides no street or address either when the street has no word more than was typed and where it stands says the rest: weegbree, huizen is a street of Huizen and no search for weight loss.
+A place called what was typed beside a town leads only when it says as many of the typed words as what was found by name does: venuslaan, eindhoven is that street of Eindhoven and not the Venuslaan of Helmond.
+When a street or an address holds every word of its own street and the rest of what was typed, no chain is looked for beside a town at all: rue de clervaux, luxembourg read every place around with rue de in its address, which took three times as long and changed the first answer of none of 4,000 texts.
+When that place is of a kind that was guessed, the two readings agree and the nearest of the kind are listed, so koffiebar lists the cafes nearby and not those with the word in their name.
+A listed phrase hides no chain nearby called just that, even one of the kind: hair cuttery is Hair Cuttery and then the other hairdressers.
+A plural that no list holds is only read by its ending, so it hides no place nearby of another kind called just that: duomi is the restaurant Duomi and then the churches, barnes the district of London and no barn, while supermercados lists the nearest and not the one with that sign.
+Beside a listed kind, a word in no phrase is looked up alone, so restaurant twintig is the restaurant Twintig.
+Beside another word, one that is only a misspelt kind is a town when a town is spelt just so: restaurant capellen lists the restaurants of Capellen, though Kapellen are chapels.
+The word for and is read as the sign & only when no area is called what was typed, so berkel en rodenrijs is the town and not a petrol station there.
+Of the places that lead, the one that leaves the fewest typed words unsaid comes first, then those within 5 km, then the one whose name holds the most of them, then the one with the fewest words more in its name.
+
+A stop, an entrance or a bicycle dock often carries the name of the place it serves.
+It comes after that place when the two are within 500 m, and when either its name holds the whole name of the place or Wikidata knows the place and its name holds every word of the stop's.
+
+The places of a chain stand nearest first, since they differ in nothing else.
+They keep their order when the search says where, as in lidl barendrecht.
+
+A chain is a name and not a kind, so `sought.tsv` holds none: walgreens lists the shops of that name and not every pharmacy.
+Post offices, networks of cash machines and words with a second sense stay in it.
+
+Not solved.
+A chain beside a town that is on no map of the server should list nothing, and costco in atlanta asked in Washington does so, but mcdonald's in london lists the branches nearby and mcdonald's in chicago other fast food.
+Before, all three listed nothing. A server that holds the world finds the town.
+A chain called the rest leads whatever it sells, so orange restaurants lists the phone shops of Orange in Luxembourg.
+A part of a town that is not found as an area is not one: vondelgym amsterdam zuid lists other gyms before VondelGym.
+A little known town far from the caller is not seen when its name is also a misspelt kind: restaurant huissen asked in Amsterdam lists restaurants there, though asked in Arnhem it lists those of Huissen.
+
+Rejected.
+
+- **Let the table of letter runs say whether a text names a place.** It is sure that kasteel loevestein asks for a castle, and the castles nearest to the caller stood before Loevestein.
+- **Put any place with one of the words first.** Best restaurants would be the shop called Best.
+- **Rank the branches of a chain by how well each is known.** In 359 real searches for a chain the nearest branch was the best answer for 71% and the second nearest for 17%.
+
+Evidence.
+
+POISS says of each search where it was asked, whether it names a place or asks for a kind, and which places answer it.
+Its searches in and around Washington and up to 2,000 of each sort from the Netherlands were asked at those spots.
+An answer is right when it has the name of one that POISS holds and lies within 1 km of it.
+Many of its places are on no map of og's, which holds OpenStreetMap only, so the share that can be right is far below all.
+Won and lost count the searches whose first answer only one of the two versions has right.
+
+| Searches | Right first before | now | Right in five before | now | Won | Lost |
+|---|---|---|---|---|---|---|
+| 303 that name a place, Washington | 25% | 49% | 28% | 54% | 85 | 11 |
+| the same, two letters to go | 17% | 48% | 18% | 52% | 102 | 7 |
+| the same, half typed | 41% | 48% | 45% | 52% | 26 | 5 |
+| 2,000 that name a place, Netherlands | 28% | 35% | 33% | 44% | 196 | 73 |
+| 1,000 of them, two letters to go | 20% | 30% | 24% | 38% | 126 | 27 |
+| 1,000 of them, half typed | 26% | 28% | 32% | 36% | 41 | 11 |
+| 569 that ask for a kind, Washington | 9% | 25% | 14% | 47% | 111 | 17 |
+| 2,000 that ask for a kind, Netherlands | 20% | 25% | 34% | 48% | 239 | 142 |
+
+Before is the commit before this one, which already lists what is called as typed first.
+In 41 of the 73 lost searches of the Netherlands the first answer before was only a town or district named in the text, which counts as right when the place asked for has that name in its own and lies within 1 km.
+Of 2,000 more searches from the Netherlands that name a place 197 were won and 78 lost.
+
+An earlier version of these rules was tried on 1,951 searches whose answers had not been read: against the version without searches for a kind 212 were won and 27 lost.
+The 27 were read after that, and two of them, boerenschuur and restaurant twintig, led to the rule that a guess hides no place called just so.
+The searches that ask for a kind were nearly all taught to the table of letter runs too, so for them these numbers say more of the rules than of the table.
+
+1,500 names of places, streets and towns on each map were typed too.
+Typed whole, 1,403 come first in Washington against 1,380 before, and 1,385 in and around Luxembourg against 1,384.
+Typed by half, 876 come first against 873, and 732 against 750. The loss is one of kinds that begin a name: burger lists what sells burgers before Burger King.
+
+Before the rule was made, searches for a kind already worked and cost 16 of the 303 searches that name a place in Washington.
+A test puts places with made-up names behind eight nearer ones of their kind, for five kinds, and asks for each in six ways: each comes first.
+
+### A rule for searches is judged in cities all over the world
+
+Where. No code: this is how the rules about searches above and below are judged.
+
+A rule that is right in one country can be wrong in the next, and a fault shows only where its language is spoken: no plural was read in Persian until Tehran was asked.
+The cities are chosen from two counts and not by hand: the countries that load the most tiles of openstreetmap.org, and the cities with the most searches in POISS.
+They are New York, Toronto, London, Paris, Madrid, Berlin, Mexico City, Rio de Janeiro, Turin, Istanbul, Tokyo, Delhi, Jakarta, Warsaw, Tehran, Moscow, Kyiv, Buenos Aires and Stockholm.
+Each is asked in three ways.
+Where POISS has searches, those of its test part, which nothing here was taught or listed from, at the spots where they were made.
+Everywhere, 300 names of places, 100 of streets and up to 50 of towns taken at random from the map of the city, whole and half typed, since a rule for kinds may cost them nothing.
+Everywhere but Jakarta, the phrases the wiki of OpenStreetMap lists for each kind in the city's language. They are share-alike, so they are only asked here and never copied into the catalog.
+The answers of New York, Paris, Madrid, Berlin, Istanbul and Tokyo may be read while a rule is made. Of the other thirteen only the totals are, but for the plurals of Tehran and the names Stepney in London and Miranda in Buenos Aires.
+
+Rejected.
+
+- **Judge on the maps at hand.** Washington, Luxembourg and the Netherlands speak a handful of languages, all in the Latin script.
+- **Judge on any search of POISS.** 85% of those in these cities are in its training part, which the word list and the table come from. The scores came out about the same as on the test part, but nobody could have known.
+
+Evidence.
+
+Before is the commit before this one. Won and lost count the searches whose first answer only one of the two has right.
+
+| Asked | How many | Right first before | now | Right in five before | now | Won | Lost |
+|---|---|---|---|---|---|---|---|
+| Real searches that name a place, 9 cities | 2,629 | 30% | 54% | 36% | 63% | 717 | 74 |
+| the same, two letters to go | 2,629 | 22% | 45% | 26% | 54% | 655 | 50 |
+| the same, half typed | 2,629 | 34% | 37% | 43% | 48% | 133 | 44 |
+| Real searches that ask for a kind, 9 cities | 2,436 | 11% | 25% | 19% | 50% | 463 | 115 |
+| Phrases of the wiki, 18 cities | 5,429 | 52% | 72% | 58% | 78% | 1,308 | 241 |
+| Names of places, 19 cities | 5,700 | 82% | 83% | 84% | 85% | 42 | 23 |
+| the same, half typed | 5,700 | 44% | 44% | 61% | 60% | 21 | 25 |
+| Names of streets, 19 cities | 1,900 | 93% | 93% | 97% | 97% | 3 | 0 |
+| Names of towns and districts, 19 cities | 926 | 90% | 90% | 95% | 95% | 2 | 4 |
+
+In the thirteen cities whose answers were not read the gains are the same: 28% to 55% of 1,509 searches that name a place, and 52% to 71% of 3,590 phrases.
+A search may be right and count as wrong, as when a nearer branch of the chain leads than the one POISS holds, or when the place is on no map of OpenStreetMap.
+Outside the 12 countries of POISS no public set of real searches was found, so there only names and phrases are asked.
+
+All of it costs time and size.
+Real searches, one at a time, take 10.3 ms at the median in Washington against 6.7 ms before, and 16.4 ms against 10.0 ms in the Netherlands. One in 20 takes more than 23 ms against 12 ms, and 37 ms against 20 ms.
+Under load a server answers about half as many searches typed into the box: 773 a second against 1,799 in Luxembourg and 639 against 1,089 in the Netherlands, on four cores.
+The program is 40,353,632 bytes against 36,738,016, which is 9.8% more.
+
+### A phrase no list holds is read by a small table of letter runs
+
+Where. `src/asks.rs`, `splits` and `both` in `src/categories.rs`, `request_and_where` in `src/http/server.rs` and `catalog/asks/README.md`.
+
+People type replace watch battery nearby, tailoring services and axe throwing venue.
+Of 20,000 real searches for a kind of place, 28% are a listed phrase once the words that say how are read past, 44% hold one beside other words, and 28% hold none at either end.
+A listed word beside a place still answers first.
+Else, where no word is listed, the letters of the text are read.
+Every run of one to five letters and every two words side by side has a short vector, their mean goes through one linear layer, and an answer is a kind or a name of somewhere, each with its share.
+
+The shares say how far to go.
+A text surely asks for a kind when all kinds together have 77% of the shares and the likeliest a tenth: at that bar at most 2% of the towns and streets it was not taught are taken for a kind, and the bar is set by that.
+Without the tenth, sheffeild was surely a kind while no kind had more than a fortieth.
+It answers from a tenth on where nothing by that name is found, and those behind it that have a tenth too fill the list after it.
+Below that it is right for one search in four and most texts are names, so no place is shown for it.
+Where the text is split into what and where, the what must be surely a kind, as must the whole when it overrules a listed word: veterinary hospital asks for a vet, though hospital is listed.
+Two listed words side by side ask for places that are both: pizza restaurants are restaurants with pizza, and vegan cafe is a cafe for vegans and no other cafe.
+When nothing nearby is both, the letters of the whole text say which kind is meant, so bakery bread is a bakery.
+
+The text is split where one side has at most four words, the longest place first, and the first split whose what is surely a kind and whose where is a known place answers there.
+So a text has at most sixteen splits however long it is, and nothing is lost up to nine words.
+A text that seems to name a place that is not known gets no answer, since one near the caller would be wrong.
+It is taught on published sources only: real searches of POISS, the words map makers wrote for each kind, and the names of towns and streets as texts that ask for none.
+One or two letters are never read, since they hold too little: Q8, a petrol station, was read as a doctor.
+What stands after a word such as in is taken for a place, unless its letters are surely a kind, as in rent a canoe.
+A word that ends a longer one of these, as de ends cerca de and a ends vicino a, only joins and says nothing of a place.
+So magasin de fleurs is a florist, and hôtels à lyon answers when Lyon is a town on the map.
+Of 6,426 real searches with de, 8% had a town behind it, against 36% to 63% with in, en and em.
+A place is looked up as it was typed, and then with one joining word less at a time, since de joins in Spanish and is part of a name in Dutch: de pijp restaurant asks for the restaurants of De Pijp.
+A word beside a kind that no joining word binds to it is a place only when it is a town, an area, a place that Wikidata knows or a street near the caller: study cafes are not the cafes around a company called Study.
+A town counts when it is spelt just so, whether or not any source tells how well it is known, since most towns of the world have no such source.
+It is looked for near the caller, and further off only when it is well known. A search that does not say where the caller is takes the best known of that name, and so does one that finds nothing at all from where the caller is.
+Its name is looked up the way the index holds it, with the short forms of streets written out: without that no supermarket was found in Bury St Edmunds, whose St the index holds as street, nor in Ter Apel.
+A street counts by its first words, whole, and its house nearest to the caller is where the list starts.
+Someone inside a town or an area that is named is asked for what is around them, but the bounds of a street hold much that is far from it, so nobody counts as inside a street.
+Of 3,692 real searches with in, what followed was a town, a district or a postcode in nearly all; the others were mostly de buurt and meiner Nähe, which are read past.
+None of this is asked while a place found by name holds every word typed.
+
+Rejected.
+
+- **Answer only when a kind is nearly certain.** The bar that kept names out (99.8%) kept out most searches too: in Washington 24% of real searches got no answer at all. Names are kept apart by looking them up, not by the bar.
+- **Show every kind with half the share of the best in one list, nearest first.** The second kind stood before the first whenever one was closer: a garage before the shop for car parts.
+- **Put a narrower kind before a wider one that has a larger share.** Restaurants beside an unknown word became French ones, with no more searches right.
+- **Leave the words that say how to the table.** Taught as an answer of their own and beside listed words, they still left it unsure of 9 in 10 such texts. They are few and closed, so a list says them better.
+- **A larger model in the server.** Sentence models of 118 to 128 million weights were right on 60.8% and 62.3% of errands written for the trial, where the table was right on 59.3%, and on no more of the things people look for. They need a runtime of their own, in a program of 49 MB.
+- **Teach it on searches written for og.** People type dentist near me and never my tooth hurts. Without them it is right on 77.2% of the real searches kept out, where it was right on 78.5% with them, and nothing in it is made up.
+- **Count the words of the map makers eight times.** It was sure of 73% of the real searches where it is sure of 80%.
+- **A table of half as many runs again, taught longer.** It is 4 MB and right on 0 to 1 point more searches.
+- **Ask the table whether what is left is a place.** Real searches put famous towns beside kinds so often that it calls Paris a French restaurant and gives Barcelona a 2% chance of being a town.
+- **Teach it every town of a thousand people.** With 93,000 more names from GeoNames it knew 75% of the German and French towns that stood beside a kind and on no map of ours, where it now knows 23%. It also took a word of 7% to 9% of the other searches for a town, and was right on 1 point fewer. Where the Pack holds the world a town is found by its name, so only maps of one country would gain.
+- **Look the names of towns up in a list.** Buy, Tire, Date and Toast are towns: such a list silenced 7% to 11% of searches that name none.
+- **Teach it on real searches alone.** Every town in them stands beside a kind, so chicago was surely pizza and leeds a florist. Names of towns are an answer of their own.
+- **Numbers of a whole byte.** For the same size, twice the runs at seven steps a number answered more searches right than half the runs at 255.
+
+Evidence.
+
+All texts here were kept out of what the table was taught.
+Of 3,178 real searches for a kind of place it is sure of 79.9%, and the kind it finds likeliest is among the answers POISS holds for 77.2%.
+Of 4,000 names of towns and 4,000 of streets it takes 2.1% and 1.9% for a kind.
+
+What it costs: a search that names a town the Pack does not hold got no answer for 93% of 54 such searches in Washington and 96% of 114 in Luxembourg, and gets one near the caller for 67% and 44% of them now.
+
+### A word for and is the sign & where a name has it
+
+Where. `with_the_sign` in `src/http/server.rs`, `is_and` in `src/categories.rs`, and `and_words` in `catalog/catalog.py`.
+
+People type barnes and noble, and the sign over the door says Barnes & Noble, which a search for every typed word does not find.
+The word is the one Unicode CLDR joins two things with in each of 142 languages.
+Where a word for and in a language said there stands between two words, and a place is called by those two with an & or a + between them, the word is read as the sign.
+The place has to exist, so nothing else changes: bed and breakfast stays a kind, and so does a street called Oak and Elm.
+A listed phrase with such a word is known without it too, so bed & breakfast is bed and breakfast.
+
+Rejected.
+
+- **Leave the word out of every search.** The names that spell it, as Arts and Crafts Center does, would lose it, and a name with it and one without it would be the same.
+- **Write the word into the index beside the sign.** It would have to be written in every language said there, for every such name.
+
+Evidence.
+
+200 places in Washington with the sign in their name, each typed with and: the first answer was the place for none of them before and for 196 now.
+
+### A name beside an area is the nearest place of that name to it
+
+Where. `of_a_name` and `request_and_where` in `src/http/server.rs`, and `place_point` in `src/search/place_search.rs`.
+
+People type a chain and where it should be, as in lidl barendrecht or h&m naaldwijk.
+The text is split at every word, and where one side is the whole name or brand of places nearby and the other a town or an area, those places answer, the nearest to the area first, in it or not.
+Nothing else fills the list, since the person named what they want.
+The chain goes before a listed word in its name, so a Burger King in some town is no search for burgers, but not before a listed word that is all of it.
+Places that answer the search stand before those that only share a word with it, and those inside the area before those beside it: Georgetown has no TD Bank, and the nearest one leads before the banks that Georgetown has.
+An area the caller stands in says nothing of where in it, so a chain beside Washington, asked for there, starts from the caller and not from the middle of the city.
+When the other side is no area on the map, the chain nearest to the caller answers if it is of a kind the whole text asks for.
+
+Rejected.
+
+- **Ask for a place of that name inside the area only.** Most areas have no outline and the chain is often one street outside: 70 of 180 such searches were answered.
+- **Leave it to the kinds.** The table knows that starbucks is a cafe, and every cafe in Georgetown stood before it.
+
+Evidence.
+
+60 brands of each map, each beside three of eight areas, none of them used while the rule was made: the first answer was a place of the brand for 11 of 180 in Washington and 15 of 180 in Luxembourg before, and for 158 and 175 now.
+Most of those missed in Washington name Arlington, which lies outside that map.
+
+### The search box lists names, and offers a kind of place or a chain as a search to pick
+
+Where. `Lists`, `AskedKinds` and `searches` in `src/http/server.rs`, `src/http/chains.rs`, `becoming` and `in_words` in `src/categories.rs` and `Search` in `src/response.rs`.
+
+A box has room for about five rows, and the letters of a street often spell a kind of place first: Kerkstraat begins with the Dutch word for a church.
+So `/autocomplete` lists only what is called what is typed, and no place stands there for its kind alone.
+The kinds come beside the places as `searches`, texts to pick, and `/places` lists the places of the one that is picked.
+No kind of place can push out an address, a street, a town or a named place, whatever the words are, because the two are never in one list.
+
+The first text is what was typed, when that asks for a kind as it stands: hotels, pharmacy near me or restaurant leiden.
+Letters that no list holds as they are, such as kerks, are not offered while a street that begins with them is being typed, and the kind they may mean goes by its own name.
+Then come the listed phrases that start with what is typed, in the languages said there.
+The likeliest is the one whose kinds the table gives the largest share, divided by three and the letters still missing, so a common search leads and a short one wins among equals.
+The table is taught on beginnings too, each with the answers of all it may become, so it reads those no list holds.
+One of these is offered, the first that finds a place, because pharmacist under pharmacy is the same list twice.
+When there is none, og guesses, and then the two likeliest kinds are offered, in the first language of `lang` that names them, else in one spoken there.
+A text that is answered with a house number is an address, so it offers none: the letters of 100 queen are no search for a bar.
+A search that would find nothing within reach is not offered, and beside a town only the typed text is, since a longer phrase would lose the town.
+Without a location they are what og can say about banh mi: a person picks one, and the application asks where they are.
+
+`/places` lists the kinds as before, reads the languages in `lang`, and still puts a place called what was typed before the others.
+
+A chain is offered in the same way, with the `type` `chain`, so that a client can say see locations.
+It is the first chain among the listed places whose name begins as typed, and it needs two branches within 50 km.
+The name is that of the brand, or a name in another language of a branch that is called as its brand is.
+`/places` answers that name with the branches nearest first, and other places that hold the words come after them.
+Branches share the Wikidata item of the brand, or its name where one of them states no item.
+A place without a brand is a branch when its name and category are those of the nearest branch, because mappers leave the brand out.
+A town of the same name stays before the branches.
+The branches stay in the box below the row, because many people want the nearest one and see it at once.
+No guess at a kind is offered beside a chain, and neither is a kind with the name of the chain, since `/places` answers one text in one way.
+
+HERE answers in the same way: its autosuggest returns a `categoryQuery` or a `chainQuery` beside the places, with the request that lists them.
+The HERE endpoints of og take their chains from the same rule.
+Google Maps shows Tim Hortons, See locations above four branches.
+Google's autocomplete returns a `queryPrediction` apart from a `placePrediction`, with a text to send to its text search.
+
+Rejected.
+
+- **List the nearest places of the kind in the box, before or after the names.** It was built that way first. Typed letter by letter, 9 of 300 Dutch addresses lost their street for a letter or two: kerks listed five churches and spoors five stations. Every rule that tells a name from a kind is wrong for some word in some language, and here a wrong guess hid the address.
+- **Keep some rows for names.** The number would be a guess, and a row given to a kind is still taken from an address.
+- **Answer the kind of the word nearest in spelling.** birthday c is one letter from birthday, which is a party shop, and not from birthday cake.
+- **Mix searches into `features`.** They have no coordinates, and every client that draws the list on a map would break.
+- **Call places of one name and category a chain, brand or not.** In Kyiv 108 convenience stores are called Продукти, the word for groceries, and 18 pharmacies Аптека, and none of them is a branch of anything.
+- **List every place that has the name of the chain among its names.** A chicken shop in Toronto was a 7-Eleven until lately and still says so in `old_name`, so it stood second among the branches.
+- **Take a separate parameter for a chain.** A client would send one kind of row in one way and the other in another, for the few names that are also towns.
+
+Evidence.
+
+1,000 addresses of the national registers of the Netherlands and Luxembourg and of the registers of Vermont and Washington were typed letter by letter, 22,742 texts in all, from 3 km away.
+Right is the house of the register, or its street while no number is typed.
+Against a version with neither searches for a kind nor the rules for a typed street, 48 texts lead with the right address that did not before, and 4 no longer do.
+It is in the first five for 43 more and for 4 fewer.
+Five of the six texts that got worse hold an abbreviation, such as `Burg Poswe` for Burgemeester Posweg and `G.W` for G.W. Burgerplein.
+
+The real searches, phrases and names of the 19 cities below were asked too.
+A click sends the text of a row to `/places`.
+
+Before is that same version, which had no rows to click, and half means that the first half of the text was typed.
+The shares are in percent, and a row counts when its click lists the right place in the first five.
+
+| Typed | Texts | First, before | First, now | In five, before | In five, now | In five or by a row |
+| --- | --- | --- | --- | --- | --- | --- |
+| Real searches for a kind | 2,436 | 11.1 | 11.9 | 19.5 | 18.5 | 54.3 |
+| Half of them | 2,436 | 11.5 | 12.0 | 22.9 | 22.0 | 47.5 |
+| Real searches for a name | 2,629 | 29.6 | 54.1 | 35.9 | 61.6 | |
+| Half of them | 2,629 | 33.8 | 37.4 | 42.7 | 47.5 | |
+| Words for a kind | 5,429 | 52.3 | 24.6 | 57.7 | 32.9 | 80.1 |
+| Names of places | 5,700 | 82.5 | 83.4 | 84.4 | 85.2 | |
+| Half of them | 5,700 | 43.9 | 44.2 | 60.9 | 61.4 | |
+| Names of streets | 1,900 | 93.2 | 97.5 | 97.1 | 98.2 | |
+| Half of them | 1,900 | 34.1 | 34.7 | 54.5 | 59.2 | |
+| Names of towns | 926 | 90.5 | 90.9 | 95.5 | 95.2 | |
+| Half of them | 926 | 37.8 | 38.2 | 59.4 | 59.3 | |
+
+A word for a kind falls in the box on purpose, because its places are behind the row now.
+Up to three rows were offered at first, and then the right place was in the box or behind a row for 56.1% of the searches for a kind and 50.5% of their halves.
+That is a little more, and it filled the box with rows that list the same places.
+A chain was offered for 343 halves of the searches for a name, and its row lists the place that was meant in the first five for 271 of them.
+
+A test takes words for kinds from every part of the list, in all its languages, and puts a street that starts with each next to a place of that kind.
+The street is in the box at every letter where a search for addresses alone finds it, the place of the kind never is, and the row offered leads to it.
+
+### What a map shows is where the person is, when no point is given
+
+Where. `middle_of_a_town` in `src/search/mod.rs`, `autocomplete_answer` and `places_answer` in `src/http/server.rs`.
+
+A `bbox` only cut the answers, so pharmacy on a map of one town had no place to be near, and answered with names that hold the word.
+The middle of a box now stands in for a missing `focus` when all of the box is within 50 km of it, the reach in which places count as near.
+A wider box, such as a country, says nothing about where someone is.
+A `focus` always goes first, and no distance is told from a point the caller did not give.
+A text that asks for a kind, with no location at all, no longer answers with places whose names are a letter away from it: banh mi found the White House.
 
 ### A list of ids is bounded by reading one past the limit
 

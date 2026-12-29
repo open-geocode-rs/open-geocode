@@ -9,7 +9,7 @@ snapshots, catalog/curation.toml and catalog/upstream/extract-areas.json, so
 two runs give byte-identical output.
 `check` regenerates in memory and fails if anything drifted.
 
-    python -I catalog/catalog.py update geofabrik|openaddresses|overture|id-tagging-schema|id-tagging-schema-words|organicmaps|all
+    python -I catalog/catalog.py update geofabrik|openaddresses|overture|id-tagging-schema|id-tagging-schema-words|organicmaps|cldr|wikidata|all
     python -I catalog/catalog.py generate
     python -I catalog/catalog.py check
     python -I catalog/catalog.py moved
@@ -21,7 +21,7 @@ needs the packages in catalog/requirements.txt. `update geofabrik` needs cargo,
 and fetches the admin areas asset (about 2 GB) into target/admin-areas, or into
 $OG_AREAS_CACHE when set, to list what each extract outline holds.
 """
-import argparse, datetime, email.utils, hashlib, json, os, re, subprocess, sys, time, tomllib
+import argparse, collections, datetime, email.utils, gzip, hashlib, itertools, json, os, re, subprocess, sys, time, tomllib, unicodedata
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -34,6 +34,8 @@ REGIONS = os.path.join(CATALOG, "regions.json")
 LICENCES = os.path.join(CATALOG, "licences.json")
 PLACES = os.path.join(CATALOG, "places.json")
 CATEGORIES = os.path.join(CATALOG, "categories.json")
+SOUGHT = os.path.join(CATALOG, "sought.tsv")
+ASIDES = os.path.join(CATALOG, "asides.tsv")
 
 GEOFABRIK_INDEX = "https://download.geofabrik.de/index-v1-nogeom.json"
 GEOFABRIK_SHAPES = "https://download.geofabrik.de/index-v1.json"
@@ -47,12 +49,28 @@ ID_SCHEMA_PRESETS = "https://cdn.jsdelivr.net/npm/@openstreetmap/id-tagging-sche
 ID_SCHEMA_TRANSLATIONS = "https://cdn.jsdelivr.net/npm/@openstreetmap/id-tagging-schema@{}/dist/translations/{}.min.json"
 OM_HEAD = "https://api.github.com/repos/organicmaps/organicmaps/commits/master"
 OM_CATEGORIES = "https://raw.githubusercontent.com/organicmaps/organicmaps/{}/data/categories.txt"
+OM_STRINGS = "https://raw.githubusercontent.com/organicmaps/organicmaps/{}/data/strings/strings.txt"
+OM_TYPE_NAMES = "https://raw.githubusercontent.com/organicmaps/organicmaps/{}/data/strings/types_strings.txt"
+# The languages of the real searches that sought.tsv was checked against. They say themselves what people type.
+SEARCHED = frozenset(("de", "en", "es", "fr", "it", "nl", "pt"))
+# Texts of the Organic Maps app that people also type beside what they look for, and what each says there.
+OM_ASIDES = {"near_me_sorttype": "here", "downloader_near_me_subtitle": "here", "editor_time_title": "about",
+             "phone_number": "about", "phone": "about", "address": "about", "website": "about"}
+CLDR_RELEASE = "https://api.github.com/repos/unicode-org/cldr-json/releases/latest"
+CLDR_LOCALES = "https://raw.githubusercontent.com/unicode-org/cldr-json/{}/cldr-json/cldr-core/availableLocales.json"
+CLDR_LISTS = "https://raw.githubusercontent.com/unicode-org/cldr-json/{}/cldr-json/cldr-misc-full/main/{}/listPatterns.json"
+WIKIDATA_DUMPS = "https://dumps.wikimedia.org/wikidatawiki/entities/"
+WIKIDATA_LEXEMES = WIKIDATA_DUMPS + "{0}/wikidata-{0}-lexemes.json.gz"
+NOUN, PLURAL, DEFINITE = "Q1084", "Q146786", "Q53997851"
+# The cases of a noun but the nominative, which is the one people type.
+OTHER_CASES = frozenset(("Q146233", "Q145599", "Q146078", "Q192997", "Q185077", "Q474668", "Q202142", "Q665684", "Q281954", "Q179230", "Q2114906"))
 OVERTURE_BUCKET = "overturemaps-us-west-2"
 OVERTURE_LIST = "https://overturemaps-us-west-2.s3.amazonaws.com/?list-type=2&prefix={}&delimiter=/"
 OVERTURE_THEMES = (("places", "places", "place"), ("addresses", "addresses", "address"))
 
 SNAPSHOTS = {name: f"upstream/{name}.json" for name in ("geofabrik", "geofabrik-outlines", "openaddresses", "overture",
-                                                       "id-tagging-schema", "id-tagging-schema-words", "organicmaps")}
+                                                       "id-tagging-schema", "id-tagging-schema-words", "organicmaps", "organicmaps-types",
+                                                       "organicmaps-strings", "organicmaps-cuisines", "cldr-and", "wikidata-endings")}
 EXTRACT_AREAS = os.path.join(UPSTREAM, "extract-areas.json")
 KINDS = ("world", "continent", "country", "subregion", "group")
 USER_AGENT = "og-catalog (https://github.com/nexa-ca/open-geocode)"
@@ -349,7 +367,7 @@ def update_id_tagging_schema_words(lock):
         translations = dict(zip(languages, pool.map(
             lambda lang: get_json(ID_SCHEMA_TRANSLATIONS.format(version, lang))[lang].get("presets", {}), languages)))
     # Words of searchable places, and of each bare key preset ("shop") to name its key's group.
-    places = {pid for pid, p in json.loads(places_text())["presets"].items() if not p.get("never")}
+    places = {pid for pid, p in json.loads(places_text())["presets"].items() if counted(p)}
     rows, labels = {}, {field: {} for field in GROUP_FIELDS}
     for lang, block in translations.items():
         for field in GROUP_FIELDS:
@@ -410,14 +428,162 @@ def category_groups(text):
     return {name: dict(types=sorted(set(members.get(name, []))), words=groups[name]) for name in sorted(groups)}
 
 
+def category_types(text):
+    """The words of each type block of a categories.txt, by its types: `{"shop-bakery|shop-pastry": {"en": ["3Bakery"]}}`."""
+    types = {}
+    for block in text.split("\n\n"):
+        lines = [ln for ln in block.split("\n") if ln.strip() and not ln.startswith("#")]
+        named = [p for p in lines[0].strip().split("|") if not p.startswith("@")] if lines else []
+        if named:
+            words = types.setdefault("|".join(named), {})
+            for ln in lines[1:]:
+                lang, _, synonyms = ln.partition(":")
+                words[lang.strip()] = [w.strip() for w in synonyms.split("|") if w.strip()]
+    return types
+
+
 def update_organicmaps(lock):
     commit = get_json(OM_HEAD)["sha"]
     url = OM_CATEGORIES.format(commit)
-    groups = category_groups(request(url)[1].decode("utf-8"))
-    log(f"organicmaps {commit[:12]}: {len(groups)} groups")
-    text = snapshot_text(dict(source=url, commit=commit), "groups", groups)
-    pin(lock, "organicmaps", text, repository="https://github.com/organicmaps/organicmaps", commit=commit,
-        file="data/categories.txt", licence="Apache-2.0", fetched=now())
+    text = request(url)[1].decode("utf-8")
+    groups, types = category_groups(text), category_types(text)
+    log(f"organicmaps {commit[:12]}: {len(groups)} groups, {len(types)} types")
+    for name, key, rows in (("organicmaps", "groups", groups), ("organicmaps-types", "types", types)):
+        pin(lock, name, snapshot_text(dict(source=url, commit=commit), key, rows),
+            repository="https://github.com/organicmaps/organicmaps", commit=commit,
+            file="data/categories.txt", licence="Apache-2.0", fetched=now())
+    url = OM_STRINGS.format(commit)
+    strings = app_strings(request(url)[1].decode("utf-8"), OM_ASIDES)
+    pin(lock, "organicmaps-strings", snapshot_text(dict(source=url, commit=commit), "strings", strings),
+        repository="https://github.com/organicmaps/organicmaps", commit=commit,
+        file="data/strings/strings.txt", licence="Apache-2.0", fetched=now())
+    url = OM_TYPE_NAMES.format(commit)
+    names = cuisine_names(request(url)[1].decode("utf-8"))
+    pin(lock, "organicmaps-cuisines", snapshot_text(dict(source=url, commit=commit), "cuisines", names),
+        repository="https://github.com/organicmaps/organicmaps", commit=commit,
+        file="data/strings/types_strings.txt", licence="Apache-2.0", fetched=now())
+
+
+def app_strings(text, keys):
+    """The translations of some texts of an app's strings.txt: `{"address": {"en": "Address", "de": "Adresse"}}`."""
+    strings, at = {}, None
+    for ln in map(str.strip, text.split("\n")):
+        if ln.startswith("[") and ln.endswith("]"):
+            at = strings.setdefault(ln[1:-1], {}) if ln[1:-1] in keys else None
+        elif at is not None and " = " in ln:
+            lang, _, words = ln.partition(" = ")
+            if lang not in ("tags", "comment"):
+                at[lang] = words.strip()
+    missing = sorted(set(keys) - set(strings))
+    if missing:
+        raise SystemExit(f"organicmaps: strings.txt has no {', '.join(missing)}")
+    return strings
+
+
+def cuisine_names(text):
+    """What an app calls each kitchen or dish that a map states as `cuisine`: `{"sushi": {"ja": "\u5bff\u53f8"}}`."""
+    opens = "type.cuisine."
+    keys = re.findall(rf"^\s*\[({re.escape(opens)}\w+)\]", text, re.M)
+    return {key.removeprefix(opens): by_lang for key, by_lang in app_strings(text, keys).items()}
+
+
+# --- Update: CLDR -------------------------------------------------------
+
+def update_cldr(lock):
+    version = get_json(CLDR_RELEASE)["tag_name"]
+    languages = [lang for lang in get_json(CLDR_LOCALES.format(version))["availableLocales"]["full"] if "-" not in lang and lang != "und"]
+
+    def words(lang):
+        lists = get_json(CLDR_LISTS.format(version, lang))["main"][lang]["listPatterns"]
+        return and_words(p["2"] for kind, p in lists.items() if kind.startswith("listPattern-type-standard"))
+
+    with ThreadPoolExecutor(8) as pool:
+        rows = {lang: ws for lang, ws in zip(languages, pool.map(words, languages)) if ws}
+    log(f"cldr {version}: {len(rows)} languages")
+    text = snapshot_text(dict(source=CLDR_LISTS.format(version, "{}"), version=version), "and", rows)
+    pin(lock, "cldr-and", text, version=version, licence="Unicode-3.0", fetched=now())
+
+
+def and_words(patterns):
+    """The words that join two things in the patterns of a language: `{0} and {1}`. `a(n)` stands for both a and an."""
+    words = set()
+    for pattern in patterns:
+        word = pattern.replace("{0}", " ").replace("{1}", " ").strip()
+        short, _, more = word.partition("(")
+        words |= {short, short + more.rstrip(")")}
+    return sorted(w for w in words if any(c.isalpha() for c in w) and " " not in w)
+
+
+# --- Update: Wikidata ---------------------------------------------------
+
+def update_wikidata(lock):
+    """The endings plurals have in each language, learned from the word forms of Wikidata (680 MB, read as it comes)."""
+    days = sorted(re.findall(r'href="(\d{8})/"', request(WIKIDATA_DUMPS)[1].decode("utf-8")), reverse=True)
+
+    def has_lexemes(day):
+        try:
+            return head(WIKIDATA_LEXEMES.format(day))
+        except urllib.error.HTTPError:
+            return None
+
+    day = next(filter(has_lexemes, days))
+    url = WIKIDATA_LEXEMES.format(day)
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=120) as resp:
+        endings = plural_endings(noun_plurals(gzip.GzipFile(fileobj=resp)))
+    log(f"wikidata {day}: endings of {len(endings)} languages")
+    pin(lock, "wikidata-endings", snapshot_text(dict(source=url), "endings", endings), dump=day, licence="CC0-1.0", fetched=now())
+
+
+def noun_plurals(lines):
+    """(language, a noun, its plural as it is typed) of a dump of lexemes, one lexeme a line."""
+    for ln in lines:
+        if PLURAL.encode() not in ln or NOUN.encode() not in ln:
+            continue
+        lexeme = json.loads(ln.rstrip().rstrip(b","))
+        if lexeme["lexicalCategory"] != NOUN:
+            continue
+        for form in lexeme["forms"]:
+            features = set(form["grammaticalFeatures"])
+            if PLURAL in features and DEFINITE not in features and not features & OTHER_CASES:
+                for lang, lemma in lexeme["lemmas"].items():
+                    if lang in form["representations"]:
+                        yield base_language(lang), lemma["value"], form["representations"][lang]["value"]
+
+
+def plural_endings(nouns, least=100, share=0.003, read=0.7):
+    """How nouns become plurals, `{language: [[ending of one, ending of many]]}`, the commonest change first.
+
+    A change counts when `share` of a language's nouns take it. Every fifth noun is kept aside, and a language is left out when the
+    changes read fewer than `read` of those plurals back, as Finnish and Hebrew, or when it has fewer than `least` nouns."""
+    pairs = {}
+    for lang, one, many in nouns:
+        one, many = typed_key(one), typed_key(many)
+        if one and many and one != many and " " not in one:
+            pairs.setdefault(lang, set()).add((one, many))
+    endings = {}
+    for lang, met in sorted(pairs.items()):
+        met = sorted(met)
+        aside, taught = met[::5], [p for i, p in enumerate(met) if i % 5]
+        changes = collections.Counter(filter(None, (change(*p) for p in taught)))
+        kept = [c for c, n in sorted(changes.items(), key=lambda c: (-c[1], c[0])) if n >= share * len(taught)]
+        right = sum(any(many.endswith(m) and many[:len(many) - len(m)] + o == one for o, m in kept) for one, many in aside)
+        if len(met) >= least and right >= read * len(aside):
+            endings[lang] = [list(c) for c in kept]
+    return endings
+
+
+def change(one, many):
+    """What a plural changes at the end of a word: city and cities differ by y and ies. None when more than an ending differs."""
+    same = len(os.path.commonprefix((one, many)))
+    ends = one[same:], many[same:]
+    return ends if same >= 2 and len(ends[0]) <= 2 and len(ends[1]) <= 4 else None
+
+
+def typed_key(word):
+    """A word as og compares it: lower case, no accents, and what is written apart, as the Persian plural, apart."""
+    word = unicodedata.normalize("NFKD", word.casefold())
+    word = "".join(c for c in word if not unicodedata.combining(c)).replace("\u0131", "i")
+    return " ".join("".join(c if c.isalnum() else " " for c in word).split())
 
 
 # --- Update: Overture ---------------------------------------------------
@@ -914,6 +1080,11 @@ def licences_text():
     return snapshot_text(dict(source=SNAPSHOTS["openaddresses"], decisions=decisions), "datasets", rows)
 
 
+def counted(preset):
+    """Whether an object of this preset of places.json can be a place."""
+    return not preset.get("never") or preset.get("nameless", False)
+
+
 def places_text():
     """The presets whose named objects are places, as the builder matches them:
     the searchable presets of the keys `[places]` in curation.toml counts, less
@@ -923,15 +1094,17 @@ def places_text():
     a value (`amenity=school`) is only hidden from the editor's search, and
     its objects are places. A preset never counted is kept, marked: an object
     it matches more closely than any counted preset (`shop=vacant` against
-    `shop=*`) is no place."""
+    `shop=*`) is no place. One of `nameless` is a place without a name too, and
+    never by its name if it is also of `never`."""
     with open(CURATION, "rb") as f:
         curation = tomllib.load(f).get("places", {})
-    for name in ("keys", "never", "needs_wikidata"):
+    for name in ("keys", "never", "nameless", "needs_wikidata"):
         table = curation.get(name, {})
         if not str(table.get("why", "")).strip():
             raise SystemExit(f"curation: [places.{name}] has no why")
     keys = curation["keys"]["set"]
     never = curation["never"]["ids"]
+    nameless = curation["nameless"]["ids"]
     needs_wikidata = curation["needs_wikidata"]["ids"]
 
     def under(pid, prefixes):
@@ -946,6 +1119,8 @@ def places_text():
             continue
         if under(pid, never):
             rows[pid] = dict(tags=preset["tags"], geometry=preset["geometry"], never=True)
+            if under(pid, nameless):
+                rows[pid]["nameless"] = True
             continue
         allowed = keys[key]
         if allowed != "*" and not under(pid, [f"{key}/{value}" for value in allowed]):
@@ -957,6 +1132,8 @@ def places_text():
             row["match_score"] = preset["match_score"]
         if under(pid, needs_wikidata):
             row["needs_wikidata"] = True
+        if under(pid, nameless):
+            row["nameless"] = True
         rows[pid] = row
     meta = dict(source=SNAPSHOTS["id-tagging-schema"], version=snapshot["version"], keys=sorted(keys))
     return snapshot_text(meta, "presets", dict(sorted(rows.items())))
@@ -974,6 +1151,139 @@ def category_tag(pid, tags):
     key = pid.split("/")[0]
     value = tags.get(key, "*")
     return key if value == "*" else f"{key} {value}"
+
+
+def kind_tags(pid, tags):
+    """The tags that set a preset apart from others of its category, as `cuisine=thai`."""
+    key = pid.split("/")[0]
+    return sorted(f"{k}={v}" for k, v in tags.items() if k != key and v != "*")
+
+
+def map_words(index, rows, types, never):
+    """What map makers say people type for a kind of place, `{(word, language): presets}`.
+
+    Organic Maps lists the words its own search reads for each type. The iD schema's further words reach
+    wider ("coffee" is one of restaurant), so one counts only where it is given to a single kind and holds a name
+    of that kind, "public toilet", or is what a country calls it: "washroom". A preset's own name is searched already and is left out, and so is a word in
+    `never`, which people type for something else."""
+    named, own, given, regional = {}, {}, {}, {}
+    for pid in index:
+        by_lang = rows.get(pid, {}).get("words", {})
+        for lang, ws in by_lang.items():
+            region, lang = lang, base_language(lang)
+            if ws[0]:
+                if region == lang or lang not in by_lang:
+                    named.setdefault(lang, set()).add(fold(ws[0]))
+                else:
+                    regional.setdefault((fold(ws[0]), lang), set()).add(pid)
+                own.setdefault((pid, lang), set()).add(fold(ws[0]))
+            for w in ws:
+                if w:
+                    given.setdefault((fold(w), lang), set()).add(pid)
+    found = {}
+    for kinds, by_lang in types.items():
+        paths = [t.replace("-", "/") for t in kinds.split("|")]
+        pids = [p for p in paths if p in index]
+        for lang, ws in by_lang.items() if pids else ():
+            lang = base_language(lang)
+            for w in ws:
+                word = map_word(w)
+                word = word[0] if isinstance(word, list) else word
+                if not w.startswith(EMOJI_CODE):
+                    found.setdefault((word, lang), []).extend(p for p in pids if p not in found.get((word, lang), []))
+                    for pid in pids:
+                        own.setdefault((pid, lang), set()).add(word)
+    for (word, lang), pids in given.items():
+        widest = [p for p in pids if not any(p.startswith(q + "/") for q in pids)]
+        parts = word.split()
+        inside = {" ".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)} - {word}
+        if len(widest) == 1 and ((word, lang) in regional or inside & own.get((widest[0], lang), set())):
+            found.setdefault((word, lang), widest)
+    return {(word, lang): pids for (word, lang), pids in found.items()
+            if word not in named.get(lang, ()) and word not in never.get(lang, ())}
+
+
+def cuisine_words(cuisines, text, taken):
+    """The names an app gives a kitchen or a dish, `{(word, language): steps}`, in the languages no real searches were
+    at hand for. The steps are those `sought.tsv` gives the same cuisine most often, so sushi is followed by the
+    rest of Japan in every language. A name with a remark in it is nothing people type, and a word in `taken` has its kinds."""
+    known = {}
+    for row in text.splitlines()[1:]:
+        _, _, _, steps, searches = row.split("\t")
+        first = steps.split(" > ")[0]
+        if first.startswith("cuisine=") and "|" not in first:
+            counts = known.setdefault(first, {})
+            counts[steps] = counts.get(steps, 0) + int(searches)
+    found = {}
+    for cuisine, by_lang in cuisines.items():
+        own = f"cuisine={cuisine}"
+        counts = known.get(own, {own: 0})
+        steps = max(counts, key=counts.get)
+        for lang, name in by_lang.items():
+            at = fold(name), base_language(lang)
+            if at[1] not in SEARCHED and at not in taken and not re.search("[(,;/\uff1b\u060c\u3001]", name):
+                found.setdefault(at, []).append(steps.split(" > "))
+    return {at: " > ".join("|".join(dict.fromkeys(filter(None, step))) for step in itertools.zip_longest(*told))
+            for at, told in found.items()}
+
+
+def aside_words(text, strings):
+    """What stands beside a search, by its words: it says how the place should be, that it is near or what is asked about it.
+    Of two answers the more careful one counts, in the order about, here, how. With each come the languages it is said in."""
+    rows = text.split("\n")
+    if rows[0] != "phrase\tlanguage\tsays\tsearches" or rows[-1]:
+        raise SystemExit("catalog/asides.tsv: a header and a line for each phrase, ending in a line break")
+    asides = {}
+    for at, row in enumerate(rows[1:-1], 2):
+        phrase, language, says, searches = row.split("\t")
+        if says not in ("about", "here", "how") or not language or int(searches) < 1:
+            raise SystemExit(f"catalog/asides.tsv:{at}: about, here or how, a language and a count of searches")
+        asides.setdefault(fold(phrase), set()).add((says, language))
+    for key, by_lang in strings.items():
+        for lang, phrase in by_lang.items():
+            asides.setdefault(fold(phrase), set()).add((OM_ASIDES[key], base_language(lang)))
+    return {phrase: [min(says)[0], sorted({lang for _, lang in says})] for phrase, says in sorted(asides.items())}
+
+
+def sought_lines(text, presets, index, more=()):
+    """What people type for a place or for what it sells, from `sought.tsv` and then from `more`, the words of
+    `map_words` and `cuisine_words`: the kinds that are in no preset, and for each word its senses, `[languages, country, steps]`, as
+    lines of JSON.
+
+    A row's steps are ` > ` apart, and every place of one answers before the next. The kinds of a step
+    are `|` apart and answer equally well: a preset, or one tag that a place has whatever else it is,
+    as `cuisine=ramen`. A preset of a cuisine is read as that cuisine.
+    A country is where the word has this sense when that is not wherever its language is spoken."""
+    kinds, senses, wrong = {}, {}, []
+
+    def kind(at, named):
+        if "=" not in named:
+            if named not in index:
+                wrong.append(f"sought.tsv:{at}: no preset {named}")
+                return None
+            own = [t for t in kind_tags(named, presets[named]["tags"]) if t.startswith("cuisine=")]
+            if not own:
+                return index[named]
+            named = own[0]
+        elif not re.fullmatch(r"[a-z][a-z_:]*=[a-zA-Z0-9_-]+", named):
+            wrong.append(f"sought.tsv:{at}: {named!r} is no tag")
+            return None
+        return kinds.setdefault(named.replace("=", " "), len(index) + len(kinds))
+
+    rows = [row.split("\t") for row in text.splitlines()]
+    if rows[0] != ["word", "language", "country", "steps", "searches"]:
+        raise SystemExit("sought.tsv has other columns")
+    met = {(fold(word), base_language(language)) for word, language, *_ in rows[1:]}
+    rows += [[word, lang, "", told, ""] for (word, lang), told in dict(more).items() if (word, lang) not in met]
+    for at, (word, language, country, told, _) in enumerate(rows[1:], 2):
+        steps = tuple(tuple(dict.fromkeys(kind(at, named) for named in step.split("|"))) for step in told.split(" > "))
+        senses.setdefault(fold(word), {}).setdefault((country, steps), set()).add(base_language(language))
+    if wrong:
+        raise SystemExit("\n".join(wrong))
+    return ([line([category, []]) for category in kinds],
+            [f"{json.dumps(word, ensure_ascii=False)}:"
+             + line([[sorted(langs), country, steps] for (country, steps), langs in sorted(told.items())])
+             for word, told in sorted(senses.items())])
 
 
 def fold(word):
@@ -996,15 +1306,17 @@ def categories_text(places_json):
     """The text of catalog/categories.json. The words that name each searchable place preset,
     in every language its sources have, and the groups that gather presets under one word ("food").
 
-    Presets are a list, so groups, names and titles point at them by index. Only names and
+    Presets are a list, so groups, names and titles point at them by index. Each has its category
+    and the tags that set it apart within it: `amenity restaurant` and `cuisine=thai`. Only names and
     group words are searched, every language in one map: terms and aliases reach wider
-    ("coffee" is a restaurant term) and are not searched. Languages lists the languages each
+    ("coffee" is a restaurant term), so `map_words` picks those that count. Asides are what stands beside a
+    search ("near me"), ands the words for the sign & and endings how each language makes plurals. Languages lists the languages each
     searched word is from, so a kind word leads only where it is said. Titles keep each preset's name per language as written, for
     answers that name a kind of place in the language asked. A regional name (en-AU "Pharmacy" for a chemist) is kept
     apart, so the language's own name outranks it. Words keep case folded only; og
     normalizes them as it normalizes search text when it loads them.
     Returns the text, the presets with no English word, and a coverage report."""
-    presets = {pid: p for pid, p in json.loads(places_json)["presets"].items() if not p.get("never")}
+    presets = {pid: p for pid, p in json.loads(places_json)["presets"].items() if counted(p)}
     words = load_snapshot("id-tagging-schema-words")
     groups_snapshot = load_snapshot("organicmaps")
     lock = load_lock()
@@ -1063,7 +1375,7 @@ def categories_text(places_json):
     no_english = [pid for pid in order if not rows.get(pid, {}).get("words", {}).get("en")]
 
     preset_lines = [line([pid, category_tag(pid, presets[pid]["tags"]),
-                          sorted(group_index[g] for g in member[pid])]) for pid in order]
+                          sorted(group_index[g] for g in member[pid]), kind_tags(pid, presets[pid]["tags"])]) for pid in order]
     def merged_group(by_language):
         # A word some language types short keeps the fewest letters any gives it.
         least = {}
@@ -1103,10 +1415,37 @@ def categories_text(places_json):
     title_lines = [line({lang: ws[0] for lang, ws in sorted(rows.get(pid, {}).get("words", {}).items()) if ws[0]})
                    for pid in order]
 
+    with open(CURATION, "rb") as f:
+        never = tomllib.load(f)["sought"]["never"]["words"]
+    more = map_words(index, rows, load_snapshot("organicmaps-types")["types"], never)
+    more = {at: "|".join(pids) for at, pids in more.items()}
+    named = {(fold(ws[0]), base_language(lang)) for by in rows.values() for lang, ws in by.get("words", {}).items() if ws[0]}
+    with open(SOUGHT, encoding="utf-8") as f:
+        text = f.read()
+    more |= cuisine_words(load_snapshot("organicmaps-cuisines")["cuisines"], text, more.keys() | named)
+    kind_lines, sought = sought_lines(text, presets, index, more)
+
+    with open(ASIDES, encoding="utf-8") as f:
+        asides = aside_words(f.read(), load_snapshot("organicmaps-strings")["strings"])
+    ands = {}
+    for lang, joining in load_snapshot("cldr-and")["and"].items():
+        for word in joining:
+            ands.setdefault(fold(word), []).append(lang)
+
+    with open(CURATION, "rb") as f:
+        endings = load_snapshot("wikidata-endings")["endings"] | tomllib.load(f)["endings"]
+    spoken = {base_language(lang) for lang in names}
+    endings = {lang: changes for lang, changes in sorted(endings.items()) if lang in spoken}
+
     pins = {"id-tagging-schema": words["version"], "category-groups": groups_snapshot["commit"][:12]}
-    text = ('{"schema":4,\n"pins":' + line(pins)
+    text = ('{"schema":5,\n"pins":' + line(pins)
             + ',\n"presets":[\n' + ",\n".join(preset_lines)
-            + '\n],\n"groups":[\n' + ",\n".join(group_lines)
+            + '\n],\n"kinds":[\n' + ",\n".join(kind_lines)
+            + '\n],\n"sought":{\n' + ",\n".join(sought)
+            + '\n},\n"asides":{\n' + ",\n".join(f"{json.dumps(w, ensure_ascii=False)}:{line(says)}" for w, says in asides.items())
+            + '\n},\n"ands":{\n' + ",\n".join(f"{json.dumps(w, ensure_ascii=False)}:{line(sorted(langs))}" for w, langs in sorted(ands.items()))
+            + '\n},\n"endings":{\n' + ",\n".join(f"{json.dumps(lang)}:{line(changes)}" for lang, changes in endings.items())
+            + '\n},\n"groups":[\n' + ",\n".join(group_lines)
             + '\n],\n"names":{\n' + merged_names(lambda lang: not regional(lang))
             + '\n},\n"regional":{\n' + merged_names(regional)
             + '\n},\n"languages":{\n' + language_lines
@@ -1123,7 +1462,7 @@ def categories_text(places_json):
     report = [f"categories: {len(order)} searchable presets, {len(groups)} groups, {languages} languages",
               f"  words in en {with_words('en')}, nl {with_words('nl')}, de {with_words('de')}, fr {with_words('fr')}",
               f"  a name in en {with_name('en')}, nl {with_name('nl')}, de {with_name('de')}, fr {with_name('fr')}",
-              f"  {len(order) - grouped} presets in no group"]
+              f"  {len(order) - grouped} presets in no group, {len(sought)} words for what people look for"]
     return text, no_english, report
 
 
@@ -1213,7 +1552,8 @@ def cmd_update(args):
     started = time.time()
     steps = {"geofabrik": update_geofabrik, "openaddresses": update_openaddresses,
              "overture": update_overture, "id-tagging-schema": update_id_tagging_schema,
-             "id-tagging-schema-words": update_id_tagging_schema_words, "organicmaps": update_organicmaps}
+             "id-tagging-schema-words": update_id_tagging_schema_words, "organicmaps": update_organicmaps,
+             "cldr": update_cldr, "wikidata": update_wikidata}
     names = list(steps) if args.source == "all" else [args.source]
     # Words follow the presets snapshot's version, so a new version brings its words.
     if args.source == "id-tagging-schema":
@@ -1265,7 +1605,7 @@ def main():
     sub = p.add_subparsers(dest="command", required=True)
     up = sub.add_parser("update", help="fetch an upstream, pin it and regenerate")
     up.add_argument("source", choices=["geofabrik", "openaddresses", "overture", "id-tagging-schema",
-                                       "id-tagging-schema-words", "organicmaps", "all"])
+                                       "id-tagging-schema-words", "organicmaps", "cldr", "wikidata", "all"])
     up.set_defaults(run=cmd_update)
     sub.add_parser("generate", help="build regions.json, licences.json, places.json and categories.json from the pinned snapshots").set_defaults(run=cmd_generate)
     sub.add_parser("check", help="fail if a generated file or a snapshot drifted").set_defaults(run=cmd_check)

@@ -38,6 +38,7 @@ use crate::util::street_words::expand_final_direction;
 use crate::util::street_words::is_numeric_token;
 use crate::util::street_words::is_street_type;
 use crate::{
+    categories::Kind,
     confidence::{Agreement, Features},
     context_postings::ContextPostings,
     pack::{self, Point, PointPrecision, RowIndex, Summary, record_store::ReadMemo},
@@ -179,6 +180,16 @@ impl ExtentColumns {
             bound(&self.max_lat)?,
         ])
     }
+
+    fn distance_m(&self, doc: DocId, [lon, lat]: [f64; 2]) -> Option<f64> {
+        let [min_lon, min_lat, max_lon, max_lat] = self.extent(doc)?;
+        Some(haversine_m(
+            lon,
+            lat,
+            lon.clamp(dequantize(min_lon), dequantize(max_lon)),
+            lat.clamp(dequantize(min_lat), dequantize(max_lat)),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,7 +310,7 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 10;
 pub const MAX_AUTOCOMPLETE_LIMIT: usize = 20;
 const POSTCODE_RECORDS_READ: usize = 16;
 
-const MIN_AUTOCOMPLETE_QUERY_CHARS: usize = 3;
+pub(crate) const MIN_AUTOCOMPLETE_QUERY_CHARS: usize = 3;
 const FAME_WINDOW: usize = 64;
 const SHORT_NAME_REACH_M: f64 = 1_000_000.0;
 
@@ -363,6 +374,14 @@ impl TextSearchHit {
             placement: Placement::Held,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OfKinds<'a> {
+    pub kinds: &'a [Kind],
+    pub name: &'a str,
+    pub around: Option<([f64; 2], f64)>,
+    pub limit: usize,
 }
 
 impl TextSearcher {
@@ -720,17 +739,13 @@ impl TextSearcher {
         Ok((hits, pooled))
     }
 
-    pub fn category_count(&self, categories: &[&str]) -> Result<u64> {
+    pub fn count_of_kinds(&self, kinds: &[Kind]) -> Result<u64> {
         let searcher = self.reader.searcher();
         let mut count = 0;
-        for category in categories {
+        for kind in kinds {
             let mut fewest = None::<u64>;
-            for word in search_key(category)
-                .iter()
-                .flat_map(|key| key.split_whitespace())
-            {
-                let docs =
-                    searcher.doc_freq(&Term::from_field_text(self.fields.content_text, word))?;
+            for term in kind.terms() {
+                let docs = searcher.doc_freq(&Term::from_field_text(self.fields.kind, &term))?;
                 fewest = Some(fewest.map_or(docs, |fewest| fewest.min(docs)));
             }
             count += fewest.unwrap_or_default();
@@ -738,24 +753,26 @@ impl TextSearcher {
         Ok(count)
     }
 
-    pub fn of_categories(
+    pub fn of_kinds(
         &self,
-        categories: &[&str],
-        focus: Option<([f64; 2], f64)>,
-        limit: usize,
+        OfKinds {
+            kinds,
+            name,
+            around,
+            limit,
+        }: OfKinds<'_>,
         countries: &[String],
         bbox: Option<BoundingBox>,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
-        let field = self.fields.content_text;
-        let clauses = categories
+        let clauses = kinds
             .iter()
-            .filter_map(|category| -> Option<(Occur, Box<dyn Query>)> {
-                let words = search_key(category)?
-                    .split_whitespace()
-                    .map(|word| exact_term(field, word))
+            .map(|kind| -> (Occur, Box<dyn Query>) {
+                let tags = kind
+                    .terms()
+                    .map(|term| exact_term(self.fields.kind, &term))
                     .collect::<Vec<_>>();
-                Some((Occur::Should, Box::new(BooleanQuery::intersection(words))))
+                (Occur::Should, Box::new(BooleanQuery::intersection(tags)))
             })
             .collect::<Vec<_>>();
         if clauses.is_empty() {
@@ -765,32 +782,56 @@ impl TextSearcher {
             Occur::Must,
             Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>,
         )];
+        query.extend(holding(self.fields.name_text, name));
         let filters = Filters::new(None, countries, bbox);
         query.extend(self.queries().scope_clauses(&filters));
-        let ranking = Ranking {
-            focus: focus.map(|(point, _)| point),
-            near_first: focus.is_some(),
-            ..Ranking::default()
-        };
+        let query = BooleanQuery::new(query);
         let records = self.pack.records();
-        self.documents().ranked_hits(
-            &BooleanQuery::new(query),
-            &ranking,
-            limit,
-            request,
-            &mut |hit| {
-                Ok(hit.record.layer == Layer::Poi.as_str()
-                    && filters.admit(hit)
-                    && hit.record.point.is_some_and(|point| {
-                        focus.is_none_or(|([lon, lat], radius_m)| {
-                            haversine_m(lon, lat, point.lon, point.lat) <= radius_m
-                        })
-                    })
-                    && records.poi_category_is(hit.record_id, |category| {
-                        crate::categories::holds(categories, category)
-                    })?)
-            },
-        )
+        let request = &request.for_a_lookup();
+        let mut accept = |hit: &TextSearchHit| {
+            Ok(hit.record.layer == Layer::Poi.as_str()
+                && filters.admit(hit)
+                && records.poi_is_of(hit.record_id, kinds)?)
+        };
+        match around {
+            Some(around) => {
+                self.documents()
+                    .nearest_hits(&query, around, limit, request, &mut accept)
+            }
+            None => self.documents().ranked_hits(
+                &query,
+                &Ranking::default(),
+                limit,
+                request,
+                &mut accept,
+            ),
+        }
+    }
+
+    pub(crate) fn nearest_holding(
+        &self,
+        words: &str,
+        around: ([f64; 2], f64),
+        limit: usize,
+        (countries, bbox): (&[String], Option<BoundingBox>),
+        request: &Request,
+        accept: &mut impl FnMut(&TextSearchHit) -> Result<bool>,
+    ) -> Result<Vec<TextSearchHit>> {
+        let words = search_key(words).unwrap_or_default();
+        let mut query = holding(self.fields.content_text, &words);
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filters = Filters::new(None, countries, bbox);
+        query.extend(self.queries().scope_clauses(&filters));
+        let query = BooleanQuery::new(query);
+        let mut accept = |hit: &TextSearchHit| Ok(filters.admit(hit) && accept(hit)?);
+        self.documents()
+            .nearest_hits(&query, around, limit, request, &mut accept)
+    }
+
+    pub(crate) fn names(&self, hit: &TextSearchHit) -> Result<Vec<String>> {
+        self.pack.records().names(hit.record_id)
     }
 }
 
@@ -807,10 +848,24 @@ fn quantized_bounds(bbox: BoundingBox) -> [i64; 4] {
 const BIAS_BANDS: usize = 6;
 const NEAR_MARGIN_DEGREES: f64 = 0.001;
 pub(crate) const BIAS_RADIUS_M: f64 = FOCUS_BANDS_M[BIAS_BANDS - 1];
+pub(crate) const TOWN_RADIUS_M: f64 = FOCUS_BANDS_M[2];
 
-fn bias_bounds([lon, lat]: [f64; 2]) -> BoundingBox {
+pub(crate) fn middle_of_a_town(bbox: BoundingBox) -> Option<[f64; 2]> {
+    let middle = [
+        f64::midpoint(bbox.min_lon, bbox.max_lon),
+        f64::midpoint(bbox.min_lat, bbox.max_lat),
+    ];
+    let reach = haversine_m(middle[0], middle[1], bbox.max_lon, bbox.max_lat);
+    (reach <= BIAS_RADIUS_M).then_some(middle)
+}
+
+fn bias_bounds(focus: [f64; 2]) -> BoundingBox {
+    bounds_around(focus, BIAS_RADIUS_M)
+}
+
+fn bounds_around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
     const METRES_PER_DEGREE: f64 = 110_000.0;
-    let lat_span = BIAS_RADIUS_M / METRES_PER_DEGREE;
+    let lat_span = radius_m / METRES_PER_DEGREE;
     let min_lat = (lat - lat_span).max(-90.0);
     let max_lat = (lat + lat_span).min(90.0);
     let cos = min_lat.abs().max(max_lat.abs()).to_radians().cos();
@@ -859,6 +914,13 @@ fn places_contradicted(matched: QueryMatch) -> bool {
         matched.country,
     ]
     .contains(&Some(PartMatch::Unmatched))
+}
+
+fn holding(field: Field, words: &str) -> Vec<(Occur, Box<dyn Query>)> {
+    autocomplete_query_tokens(&expand_address_abbreviations(words))
+        .iter()
+        .map(|word| (Occur::Must, exact_term(field, word)))
+        .collect()
 }
 
 fn exact_term(field: Field, text: &str) -> Box<dyn Query> {
@@ -2142,7 +2204,7 @@ fn autocomplete_country_alias(
     })
 }
 
-pub(crate) fn category_typo(query: &str) -> Option<Vec<&'static str>> {
+pub(crate) fn kind_typo(query: &str, may_be: impl Fn(&str) -> bool) -> Option<Vec<Kind>> {
     let word = search_key(query.trim())?;
     if word.contains(' ') {
         return None;
@@ -2156,20 +2218,21 @@ pub(crate) fn category_typo(query: &str) -> Option<Vec<&'static str>> {
         let Some(edits) = typo_distance_with(&dfa, candidate) else {
             continue;
         };
+        if fewest.is_some_and(|fewest| edits > fewest) || !may_be(candidate) {
+            continue;
+        }
         if fewest.is_none_or(|fewest| edits < fewest) {
             fewest = Some(edits);
             found.clear();
         }
-        if fewest == Some(edits) {
-            found.push(candidate);
-        }
+        found.push(candidate);
     }
-    let categories = found
+    let kinds = found
         .into_iter()
         .filter_map(crate::categories::of_query)
         .flatten()
         .collect::<std::collections::BTreeSet<_>>();
-    (!categories.is_empty()).then(|| categories.into_iter().collect())
+    (!kinds.is_empty()).then(|| crate::categories::without_narrower(&kinds))
 }
 
 fn last_word_may_be_a_typo(query: &str) -> bool {
@@ -2274,7 +2337,7 @@ fn is_unit_of(record: &Summary, number: &str) -> bool {
     })
 }
 
-pub(crate) fn without_kind_words(tokens: &[String]) -> Option<(Vec<String>, Vec<&'static str>)> {
+pub(crate) fn without_kind_words(tokens: &[String]) -> Option<(Vec<String>, Vec<Kind>)> {
     let mut rest = Vec::new();
     let mut kinds = Vec::new();
     for token in tokens {
@@ -2297,11 +2360,12 @@ pub(crate) fn without_words_of_kind(tokens: &[String], hit: &TextSearchHit) -> O
     (!rest.is_empty() && rest.len() < tokens.len()).then(|| rest.join(" "))
 }
 
-pub(crate) fn is_of_kinds(hit: &TextSearchHit, kinds: &[&str]) -> bool {
-    hit.record
-        .category
-        .as_deref()
-        .is_some_and(|category| crate::categories::holds(kinds, category))
+pub(crate) fn is_of_kinds(hit: &TextSearchHit, kinds: &[Kind]) -> bool {
+    hit.record.category.as_deref().is_some_and(|category| {
+        kinds
+            .iter()
+            .any(|kind| kind.is_of(category, &hit.record.tags))
+    })
 }
 
 pub(crate) fn name_words(name: &str) -> Option<String> {
@@ -2331,6 +2395,24 @@ pub(crate) fn explained<'h>(
                 })
             })
         })
+}
+
+pub(crate) fn name_has(name: &str, words: &str) -> bool {
+    let (Some(name), Some(words)) = (name_words(name), name_words(words)) else {
+        return false;
+    };
+    let mut words = words.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| name.split_whitespace().any(|own| own == word))
+}
+
+pub(crate) fn name_nearly_has(name: &str, words: &str) -> bool {
+    let (Some(name), Some(words)) = (name_words(name), name_words(words)) else {
+        return false;
+    };
+    let is_meant = |typed: &str, own: &str| own == typed || typo_distance(typed, own).is_some();
+    let mut words = words.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|word| name.split_whitespace().any(|own| is_meant(word, own)))
 }
 
 pub(crate) fn name_starts_as(name: &str, words: &[String], typos: bool) -> bool {
@@ -2379,7 +2461,7 @@ pub(crate) fn typed_highlights(query: &str, label: &str) -> Vec<Highlight> {
     highlight::Highlighter::new(Completion::AllWords, None, &words, true).ranges(label)
 }
 
-fn typed_width(text: &str) -> usize {
+pub(crate) fn typed_width(text: &str) -> usize {
     use unicode_script::{Script, UnicodeScript};
     text.chars()
         .filter(|character| !character.is_whitespace())
@@ -2527,7 +2609,9 @@ fn autocomplete_subject_query(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacePoint {
     pub near: Option<[f64; 2]>,
+    pub around: bool,
     pub known_abroad: Option<[f64; 2]>,
+    pub called_so: Option<[f64; 2]>,
     pub known: Option<[f64; 2]>,
 }
 
@@ -2608,7 +2692,7 @@ mod rank_window;
 pub mod famed;
 pub mod prefix_lists;
 mod reach;
-pub(crate) use reach::{FAME_GROUP, ReadAs};
+pub(crate) use reach::{FAME_GROUP, KnownFrom, ReadAs, WEAK_ROW};
 
 use at_least::AtLeast;
 use bounded::{Bounded, Extent};
@@ -2803,7 +2887,7 @@ mod tests {
         let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
         let (rest, kinds) = without_kind_words(&words("jfk airport")).expect("a kind word");
         assert_eq!(rest, words("jfk"));
-        assert!(crate::categories::holds(&kinds, "aeroway:aerodrome"));
+        assert!(kinds.contains(&Kind::from("aeroway aerodrome")));
         assert_eq!(without_kind_words(&words("airport")), None);
         assert_eq!(without_kind_words(&words("jfk")), None);
     }
@@ -3473,10 +3557,17 @@ mod tests {
 
     #[test]
     fn a_typo_of_a_kind_of_place_names_it() {
-        assert!(category_typo("pharmcy").is_some_and(|found| found.contains(&"amenity pharmacy")));
-        assert!(category_typo("apoteek").is_some_and(|found| found.contains(&"amenity pharmacy")));
-        assert_eq!(category_typo("ph"), None);
-        assert_eq!(category_typo("pharmacy near"), None);
+        assert!(
+            kind_typo("pharmcy", |_| true)
+                .is_some_and(|found| found.contains(&"amenity pharmacy".into()))
+        );
+        assert!(
+            kind_typo("apoteek", |_| true)
+                .is_some_and(|found| found.contains(&"amenity pharmacy".into()))
+        );
+        assert_eq!(kind_typo("pharmcy", |_| false), None);
+        assert_eq!(kind_typo("ph", |_| true), None);
+        assert_eq!(kind_typo("pharmacy near", |_| true), None);
     }
 
     #[test]
@@ -4330,18 +4421,35 @@ impl TextSearcher {
 }
 
 mod place_search;
-pub(crate) use place_search::PoiNames;
+pub(crate) use place_search::{OfPois, PoiNames};
 
 impl TextSearcher {
     pub(crate) fn place_point(
         &self,
         words: &str,
         focus: Option<[f64; 2]>,
-        prefix: bool,
+        poi: Option<OfPois>,
         typed: &TypedPlaces<'_>,
     ) -> Result<PlacePoint> {
         self.place_search(typed.request())
-            .place_point(words, focus, prefix, typed)
+            .place_point(words, focus, poi, typed)
+    }
+
+    pub(crate) fn own_names(&self, record_id: RowIndex) -> Result<Arc<[String]>> {
+        self.queries().own_names(record_id)
+    }
+
+    pub(crate) fn is_at_least_a(&self, sort: &str, hit: &TextSearchHit) -> Result<bool> {
+        let place_type = self.pack.records().place_type(hit.record_id)?;
+        let is_drawn = place_type
+            .as_deref()
+            .is_some_and(|sort| sort.starts_with(crate::record::ADMIN_LEVEL));
+        let rank = if is_drawn && hit.record.layer == Layer::Locality.as_str() {
+            self.pack.town_rank(hit.record_id)
+        } else {
+            place_type.as_deref().and_then(crate::record::place_rank)
+        };
+        Ok(rank.is_some_and(|rank| Some(rank) <= crate::record::place_rank(sort)))
     }
 
     pub(crate) fn qualified_pois(

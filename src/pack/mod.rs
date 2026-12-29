@@ -64,7 +64,7 @@ pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
 pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
-pub const PACK_SCHEMA_VERSION: u32 = 15;
+pub const PACK_SCHEMA_VERSION: u32 = 16;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";
@@ -87,6 +87,8 @@ const SETTLEMENT_NAMES_VERSION: u32 = 1;
 const LANGUAGE_NAMES_VERSION: u32 = 1;
 const EXTENTS_SECTION: &str = "extents";
 const EXTENTS_VERSION: u32 = 1;
+const TOWN_RANKS_SECTION: &str = "town_ranks";
+const TOWN_RANKS_VERSION: u32 = 1;
 const TIMEZONES_SECTION: &str = "timezones";
 const TIMEZONES_VERSION: u32 = 1;
 const SCRATCH_DIR: &str = ".scratch";
@@ -326,6 +328,41 @@ impl Extents {
     }
 }
 
+const TOWN_RANK_BYTES: usize = 9;
+
+fn town_ranks_to_bytes(mut ranks: Vec<(RowIndex, u8)>) -> Vec<u8> {
+    ranks.sort_unstable();
+    ranks.dedup_by_key(|(record_id, _)| *record_id);
+    let mut bytes = Vec::with_capacity(ranks.len() * TOWN_RANK_BYTES);
+    for (record_id, rank) in ranks {
+        bytes.extend_from_slice(&record_id.to_le_bytes());
+        bytes.push(rank);
+    }
+    bytes
+}
+
+#[derive(Debug, Default)]
+struct TownRanks(Option<container::Bytes>);
+
+impl TownRanks {
+    fn open(bytes: container::Bytes) -> Result<Self> {
+        let (entries, rest) = bytes.as_chunks::<TOWN_RANK_BYTES>();
+        if !rest.is_empty() {
+            return Err(Error::Decode("town ranks are truncated"));
+        }
+        if !entries.is_sorted_by(|left, right| leading_id(left) < leading_id(right)) {
+            return Err(Error::Decode("town ranks are out of order"));
+        }
+        Ok(Self(Some(bytes)))
+    }
+
+    fn get(&self, record_id: RowIndex) -> Option<u8> {
+        let entries = self.0.as_ref()?.as_chunks::<TOWN_RANK_BYTES>().0;
+        let at = entries.binary_search_by_key(&record_id, leading_id).ok()?;
+        entries[at].last().copied()
+    }
+}
+
 const AREA_ZONE_BYTES: usize = 10;
 
 fn timezones_to_bytes(names: &[String], mut areas: Vec<(RowIndex, u16)>) -> Result<Vec<u8>> {
@@ -477,6 +514,7 @@ pub struct Writer {
     language_names: HashMap<RowIndex, LanguageNames>,
     settlement_names: HashMap<RowIndex, LanguageNames>,
     street_names: street_names::Writer,
+    town_ranks: Vec<(RowIndex, u8)>,
     extents: Vec<(RowIndex, Extent)>,
     timezones: Option<AreaZones>,
     postcode_areas: Arc<PostcodeAreas>,
@@ -730,6 +768,7 @@ impl Writer {
             default_languages: HashMap::new(),
             language_names: HashMap::new(),
             settlement_names: HashMap::new(),
+            town_ranks: Vec::new(),
             extents: Vec::new(),
             timezones: None,
             postcode_areas: Arc::default(),
@@ -788,6 +827,10 @@ impl Writer {
 
     pub fn set_settlement_names(&mut self, names: HashMap<RowIndex, LanguageNames>) {
         self.settlement_names = names;
+    }
+
+    pub(crate) fn set_town_ranks(&mut self, ranks: Vec<(RowIndex, u8)>) {
+        self.town_ranks = ranks;
     }
 
     pub fn set_extents(&mut self, extents: Vec<(RowIndex, Extent)>) {
@@ -1016,6 +1059,7 @@ impl Writer {
             language_names,
             settlement_names,
             street_names,
+            town_ranks,
             extents,
             timezones,
             postcode_addresses,
@@ -1091,6 +1135,13 @@ impl Writer {
         }
         street_names.finish(&mut pack)?;
         pack.add(EXTENTS_SECTION, EXTENTS_VERSION, &extents_to_bytes(extents))?;
+        if !town_ranks.is_empty() {
+            pack.add(
+                TOWN_RANKS_SECTION,
+                TOWN_RANKS_VERSION,
+                &town_ranks_to_bytes(town_ranks),
+            )?;
+        }
         if let Some(AreaZones { names, areas }) = timezones {
             pack.add(
                 TIMEZONES_SECTION,
@@ -1581,6 +1632,7 @@ pub struct Reader {
     language_names: HashMap<RowIndex, LanguageNames>,
     settlement_names: HashMap<RowIndex, LanguageNames>,
     street_names: street_names::Reader,
+    town_ranks: TownRanks,
     extents: Extents,
     timezones: Timezones,
     pub(crate) tiger_ranges: tiger::Ranges,
@@ -1668,6 +1720,11 @@ impl Reader {
             .map(Extents::open)
             .transpose()?
             .unwrap_or_default();
+        let town_ranks = container
+            .optional_section(TOWN_RANKS_SECTION, TOWN_RANKS_VERSION)?
+            .map(TownRanks::open)
+            .transpose()?
+            .unwrap_or_default();
         let timezones = container
             .optional_section(TIMEZONES_SECTION, TIMEZONES_VERSION)?
             .map(Timezones::open)
@@ -1697,6 +1754,7 @@ impl Reader {
             language_names,
             settlement_names,
             street_names,
+            town_ranks,
             extents,
             timezones,
             tiger_ranges,
@@ -1822,6 +1880,10 @@ impl Reader {
             .map(|(_, name)| name)
     }
 
+    pub(crate) fn town_rank(&self, area: RowIndex) -> Option<u8> {
+        self.town_ranks.get(area)
+    }
+
     pub(crate) fn settlement_name(&self, area: RowIndex) -> Option<&str> {
         let (_, name) = self.settlement_names.get(&area)?.first()?;
         Some(name)
@@ -1942,17 +2004,57 @@ impl Reader {
         }
         summary.timezone = self.timezone(record_id)?.map(str::to_string);
         if summary.layer == Layer::Poi.as_str()
-            && summary.address.locality.is_none()
+            && (summary.name.is_empty() || summary.address.locality.is_none())
             && let Record::Poi(poi) = self.records.record(record_id)?
-            && poi
+        {
+            let mut relabelled = poi.name.is_empty();
+            if relabelled {
+                summary.name = self.kind_as_name(record_id, &poi.category)?;
+            }
+            let mut locality = None;
+            if poi
                 .address
                 .as_ref()
                 .is_none_or(|address| address.locality.is_none())
-            && let Some(locality) = self.locality(record_id)?
-        {
-            summary.label = labels::poi_label(&poi.name, poi.address.as_ref(), Some(&locality));
+            {
+                locality = self.locality(record_id)?;
+                relabelled |= locality.is_some();
+            }
+            if relabelled {
+                summary.label =
+                    labels::poi_label(&summary.name, poi.address.as_ref(), locality.as_deref());
+            }
         }
         Ok(summary)
+    }
+
+    fn kind_as_name(&self, record_id: RowIndex, category: &str) -> Result<String> {
+        let kind = category.replacen(':', " ", 1);
+        let country = self
+            .boundary_context(record_id)?
+            .and_then(|context| context.admin_context.country_record_id());
+        let code = country.and_then(|country| self.country_code(country));
+        let code = code.map(|code| code.to_string()).unwrap_or_default();
+        Ok(country
+            .into_iter()
+            .flat_map(|country| self.default_languages(country))
+            .chain(["en"])
+            .find_map(|language| crate::categories::title(&kind, &format!("{language}-{code}")))
+            .unwrap_or(category)
+            .to_string())
+    }
+
+    pub fn name_in(&self, record_id: RowIndex, language: &str) -> Option<String> {
+        if let Some(name) = self.language_name(record_id, language) {
+            return Some(name.to_string());
+        }
+        if self.records.poi_is_named(record_id).ok()? {
+            return None;
+        }
+        let Record::Poi(poi) = self.records.record(record_id).ok()? else {
+            return None;
+        };
+        crate::categories::title(&poi.category.replacen(':', " ", 1), language).map(str::to_string)
     }
 
     pub fn locality(&self, record_id: RowIndex) -> Result<Option<String>> {

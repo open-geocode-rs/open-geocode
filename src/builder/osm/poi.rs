@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::OnceLock,
 };
 
@@ -59,6 +59,8 @@ struct CatalogPreset {
     needs_wikidata: bool,
     #[serde(default)]
     never: bool,
+    #[serde(default)]
+    nameless: bool,
 }
 
 const fn default_match_score() -> f64 {
@@ -74,6 +76,13 @@ struct Preset {
     match_score: f64,
     needs_wikidata: bool,
     never: bool,
+    nameless: bool,
+}
+
+impl Preset {
+    const fn is_counted(&self) -> bool {
+        !self.never || self.nameless
+    }
 }
 
 const ANY: &str = "*";
@@ -83,7 +92,9 @@ struct Presets {
     all: Vec<Preset>,
     by_tag: HashMap<(String, String), Vec<usize>>,
     keys: HashSet<String>,
+    apart: HashSet<String>,
     kinds: HashSet<String>,
+    nameless: HashMap<String, HashSet<String>>,
 }
 
 fn presets() -> &'static Presets {
@@ -95,12 +106,25 @@ fn presets() -> &'static Presets {
             all: Vec::new(),
             by_tag: HashMap::new(),
             keys: HashSet::new(),
+            apart: HashSet::new(),
             kinds: catalog.keys.iter().cloned().collect(),
+            nameless: HashMap::new(),
         };
         for (id, preset) in catalog.presets {
             let index = presets.all.len();
+            let own = id.split('/').next().unwrap_or_default();
+            if let Some(value) = preset.tags.get(own).filter(|_| preset.nameless) {
+                presets
+                    .nameless
+                    .entry(own.to_string())
+                    .or_default()
+                    .insert(value.clone());
+            }
             for (key, value) in &preset.tags {
                 presets.keys.insert(key.clone());
+                if key != own && !presets.kinds.contains(key) && value != ANY {
+                    presets.apart.insert(key.clone());
+                }
                 presets
                     .by_tag
                     .entry((key.clone(), value.clone()))
@@ -109,13 +133,14 @@ fn presets() -> &'static Presets {
             }
             let has = |drawing: &str| preset.geometry.iter().any(|kind| kind == drawing);
             presets.all.push(Preset {
-                key: id.split('/').next().unwrap_or_default().to_string(),
+                key: own.to_string(),
                 tags: preset.tags.into_iter().collect(),
                 point: has("point") || has("vertex"),
                 area: has("area") || has("line"),
                 match_score: preset.match_score,
                 needs_wikidata: preset.needs_wikidata,
                 never: preset.never,
+                nameless: preset.nameless,
             });
         }
         presets
@@ -124,6 +149,13 @@ fn presets() -> &'static Presets {
 
 pub(crate) fn is_place_key(key: &str) -> bool {
     presets().keys.contains(key)
+}
+
+pub(crate) fn needs_no_name(key: &str, value: &str) -> bool {
+    presets()
+        .nameless
+        .get(key)
+        .is_some_and(|values| values.contains(value.trim()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -140,7 +172,7 @@ impl PresetRank {
             stated: preset.tags.iter().filter(|(_, value)| value != ANY).count(),
             tags: preset.tags.len(),
             match_score: preset.match_score,
-            counted: !preset.never,
+            counted: preset.is_counted(),
         }
     }
 }
@@ -180,7 +212,7 @@ fn place_preset(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<&'stati
     }
     let (_, index) = best?;
     let preset = &presets.all[index];
-    (!preset.never).then_some(preset)
+    preset.is_counted().then_some(preset)
 }
 
 const PHONE_KEYS: &[&str] = &["phone", "contact:phone"];
@@ -188,10 +220,29 @@ const WEBSITE_KEYS: &[&str] = &["website", "contact:website"];
 const EMAIL_KEYS: &[&str] = &["email", "contact:email"];
 const FAX_KEYS: &[&str] = &["contact:fax", "fax"];
 
+fn category_of(preset: &Preset, tags: &BTreeMap<String, String>) -> Option<String> {
+    Some(format!("{}:{}", preset.key, tags.get(&preset.key)?))
+}
+
 fn poi_category(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<String> {
+    category_of(place_preset(tags, drawn)?, tags)
+}
+
+fn name_and_category(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<(String, String)> {
+    let named = poi_name(tags);
+    let open = || {
+        tags.get("access").is_none_or(|access| {
+            matches!(
+                access.as_str(),
+                "yes" | "public" | "permissive" | "designated"
+            )
+        })
+    };
     let preset = place_preset(tags, drawn)?;
-    let value = tags.get(&preset.key)?;
-    Some(format!("{}:{value}", preset.key))
+    let name = named
+        .filter(|_| !preset.never)
+        .or_else(|| (preset.nameless && open()).then(String::new))?;
+    Some((name, category_of(preset, tags)?))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +259,7 @@ pub(crate) struct PoiCandidate {
 }
 
 pub(crate) fn is_poi(tags: &BTreeMap<String, String>, drawn: Drawn) -> bool {
-    poi_name(tags).is_some() && poi_category(tags, drawn).is_some()
+    name_and_category(tags, drawn).is_some()
 }
 
 pub(crate) fn count_left_out(tags: &BTreeMap<String, String>, drawn: Drawn, out: &mut Emitted) {
@@ -589,11 +640,7 @@ fn merge(leader: &mut PoiRecord, member: PoiRecord) {
         } else {
             own.access
         },
-        cuisine: if own.cuisine.is_empty() {
-            theirs.cuisine
-        } else {
-            own.cuisine
-        },
+        tags: with_unstated(own.tags, theirs.tags),
     }
     .kept();
     leader.prominence = leader.prominence.max(member.prominence);
@@ -663,11 +710,18 @@ pub(crate) fn poi_tags(
         .filter(|(key, _)| {
             matches!(
                 key.as_str(),
-                "wikidata" | "wikipedia" | "brand" | "brand:wikidata" | "opening_hours" | "ref"
+                "access"
+                    | "brand"
+                    | "brand:wikidata"
+                    | "opening_hours"
+                    | "ref"
+                    | "wikidata"
+                    | "wikipedia"
             ) || [PHONE_KEYS, WEBSITE_KEYS, EMAIL_KEYS, FAX_KEYS]
                 .iter()
                 .any(|keys| keys.contains(&key.as_str()))
                 || is_place_key(key)
+                || crate::categories::states_by(key)
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .chain(name_tags(tags))
@@ -680,16 +734,37 @@ pub(crate) fn poi_tags(
         .collect()
 }
 
-fn cuisine(tags: &BTreeMap<String, String>) -> Vec<String> {
+fn with_unstated(mut own: Vec<String>, theirs: Vec<String>) -> Vec<String> {
+    let key = |tag: &str| tag.split('=').next().map(str::to_string);
+    let stated = own
+        .iter()
+        .filter_map(|tag| key(tag))
+        .collect::<BTreeSet<_>>();
+    own.extend(
+        theirs
+            .into_iter()
+            .filter(|tag| key(tag).is_some_and(|key| !stated.contains(&key))),
+    );
+    own
+}
+
+fn kind_tags(tags: &BTreeMap<String, String>, category: &str) -> Vec<String> {
+    let presets = presets();
     let mut kinds = Vec::<String>::new();
-    for kind in tags
-        .get("cuisine")
-        .into_iter()
-        .flat_map(|value| value.split(';'))
-    {
-        let kind = kind.trim().to_lowercase();
-        if !kind.is_empty() && !kinds.contains(&kind) {
-            kinds.push(kind);
+    for (key, values) in tags {
+        for value in values.split(';') {
+            let value = value.trim().to_lowercase();
+            let tag = format!("{key}={value}");
+            let stated = presets.by_tag.contains_key(&(key.clone(), value.clone()))
+                || crate::categories::states(&tag);
+            let named = presets.apart.contains(key) && !matches!(value.as_str(), "yes" | "no");
+            if !value.is_empty()
+                && (stated || named)
+                && category.split_once(':') != Some((key, &value))
+                && !kinds.contains(&tag)
+            {
+                kinds.push(tag);
+            }
         }
     }
     kinds
@@ -698,9 +773,10 @@ fn cuisine(tags: &BTreeMap<String, String>) -> Vec<String> {
 pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
     let tags = &candidate.tags;
     let drawn = Drawn::of(candidate.object_type);
-    let (Some(name), Some(category)) = (poi_name(tags), poi_category(tags, drawn)) else {
+    let Some((name, category)) = name_and_category(tags, drawn) else {
         return;
     };
+    let kind_tags = kind_tags(tags, &category);
     let address = address_components(tags).ok();
     let source = SourceProvenance::osm(candidate.object_type, candidate.object_id);
     let geometry = point_geometry(candidate.lon, candidate.lat);
@@ -718,8 +794,13 @@ pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
         out.report.accept_address_with_tags(&record, Some(tags));
         out.records.push(Record::Address(record));
     }
+    let nameless = name.is_empty();
     let record = PoiRecord {
-        alt_names: alternate_names(tags, &name),
+        alt_names: if nameless {
+            Vec::new()
+        } else {
+            alternate_names(tags, &name)
+        },
         name,
         category,
         address,
@@ -741,13 +822,17 @@ pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
                 .as_deref()
                 .and_then(containment::narrowest_extent),
             access: candidate.entrances.clone(),
-            cuisine: cuisine(tags),
+            tags: kind_tags,
         }
         .kept(),
         gers_aliases: Vec::new(),
         aliases: Vec::new(),
     };
     out.report.accept_poi(&record);
+    if nameless {
+        out.records.push(Record::Poi(record));
+        return;
+    }
     out.places.push(Place {
         record,
         identity: Identity {
@@ -793,7 +878,7 @@ fn poi_name(tags: &BTreeMap<String, String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::osm::test_pbf::tag_map;
+    use crate::builder::osm::{scan::may_matter, test_pbf::tag_map};
 
     fn emit(pairs: &[(&str, &str)]) -> Emitted {
         let mut out = Emitted::default();
@@ -1140,6 +1225,95 @@ mod tests {
     }
 
     #[test]
+    fn whatever_is_a_place_is_read_whichever_tags_say_so() {
+        for preset in &presets().all {
+            let tags = preset
+                .tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.replace(ANY, "other")))
+                .collect::<BTreeMap<_, _>>();
+            for named in ["", "name", "brand", "name:en", "operator"] {
+                for wikidata in ["", "Q1"] {
+                    let mut tags = tags.clone();
+                    tags.extend(
+                        [(named, "Example"), ("wikidata", wikidata)]
+                            .into_iter()
+                            .filter(|(key, value)| !key.is_empty() && !value.is_empty())
+                            .map(|(key, value)| (key.to_string(), value.to_string())),
+                    );
+                    let read = may_matter(
+                        tags.iter()
+                            .map(|(key, value)| (key.as_str(), value.as_str())),
+                    );
+                    for drawn in [Drawn::Point, Drawn::Area] {
+                        assert!(read || !is_poi(&tags, drawn), "{drawn:?} {tags:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_people_go_to_whichever_it_is_needs_no_name() {
+        for preset in &presets().all {
+            let drawn = if preset.point {
+                Drawn::Point
+            } else {
+                Drawn::Area
+            };
+            let mut tags = preset
+                .tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.replace(ANY, "other")))
+                .collect::<BTreeMap<_, _>>();
+            if preset.needs_wikidata {
+                tags.insert("wikidata".to_string(), "Q1".to_string());
+            }
+            let kept = place_preset(&tags, drawn);
+            assert!(kept.is_some() || !preset.is_counted(), "{tags:?}");
+            let Some(kept) = kept.filter(|kept| category_of(kept, &tags).is_some()) else {
+                continue;
+            };
+            let said = |tags: &BTreeMap<String, String>| {
+                name_and_category(tags, drawn).map(|(name, _)| name)
+            };
+            assert_eq!(
+                said(&tags),
+                kept.nameless.then(String::new),
+                "without a name: {tags:?}"
+            );
+            for (access, open) in [
+                ("yes", true),
+                ("permissive", true),
+                ("private", false),
+                ("no", false),
+                ("customers", false),
+            ] {
+                let mut tags = tags.clone();
+                tags.insert("access".to_string(), access.to_string());
+                assert_eq!(said(&tags).is_some(), kept.nameless && open, "{tags:?}");
+            }
+            tags.insert("name".to_string(), "Example".to_string());
+            let own = if kept.never { "" } else { "Example" };
+            assert_eq!(said(&tags).as_deref(), Some(own), "with a name: {tags:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_without_a_name_is_a_record_that_joins_no_other() {
+        let out = emit(&[("amenity", "toilets"), ("name", "WC 3"), ("access", "yes")]);
+        let [Record::Poi(toilet)] = out.records.as_slice() else {
+            panic!("a toilet, got {:?}", out.records);
+        };
+        assert!(out.places.is_empty());
+        assert_eq!(
+            (toilet.name.as_str(), toilet.category.as_str()),
+            ("", "amenity:toilets")
+        );
+        assert!(toilet.alt_names.is_empty());
+    }
+
+    #[test]
     fn excludes_noise_unnamed_and_unlisted_objects() {
         let drawn_named = |pairs: &[(&str, &str)], drawn| {
             let mut tags = tag_map(pairs);
@@ -1150,7 +1324,7 @@ mod tests {
         assert!(named(&[("amenity", "cafe")]));
         assert!(!named(&[("amenity", "bench")]));
         assert!(!named(&[("amenity", "waste_basket")]));
-        assert!(!named(&[("leisure", "picnic_table")]));
+        assert!(!named(&[("amenity", "clock")]));
         assert!(!named(&[("shop", "vacant")]));
         assert!(!named(&[("aeroway", "runway")]));
         assert!(!named(&[("railway", "level_crossing")]));
@@ -1322,11 +1496,88 @@ mod tests {
     }
 
     #[test]
+    fn a_place_mapped_as_any_preset_is_built_as_that_kind() {
+        let kinds = crate::categories::every_kind().collect::<Vec<_>>();
+        let mut built = 0;
+        for preset in presets().all.iter().filter(|preset| !preset.never) {
+            let tags = preset
+                .tags
+                .iter()
+                .map(|(key, value)| (key.as_str(), if value == ANY { "yes" } else { value }))
+                .chain([("name", "Somewhere"), ("wikidata", "Q1")])
+                .collect::<Vec<_>>();
+            for drawn in [Drawn::Point, Drawn::Area] {
+                let mapped = poi_tags(&tag_map(&tags), None);
+                let Some(category) = poi_category(&mapped, drawn) else {
+                    continue;
+                };
+                let stated = kind_tags(&mapped, &category);
+                let named = kinds
+                    .iter()
+                    .filter(|kind| {
+                        kind.terms().all(|term| match term.split_once('=') {
+                            Some((key, value)) => preset
+                                .tags
+                                .iter()
+                                .any(|(own, stated)| own == key && stated == value),
+                            None => preset.tags.iter().any(|(own, _)| *own == term),
+                        })
+                    })
+                    .copied();
+                for kind in named {
+                    assert!(
+                        kind.tags.is_empty() && !kind.category.contains(' ')
+                            || kind.is_of(&category, &stated),
+                        "{kind:?} is mapped as {tags:?}, built as {category} {stated:?}"
+                    );
+                    built += 1;
+                }
+            }
+        }
+        assert!(built > 900, "{built}");
+    }
+
+    #[test]
+    fn a_place_keeps_every_tag_that_some_word_asks_for() {
+        let mut asked = 0;
+        for kind in crate::categories::every_kind() {
+            let Some((key, value)) = kind.category.split_once(' ') else {
+                continue;
+            };
+            let tags = [("name", "Somewhere"), ("amenity", "restaurant")];
+            if tags.iter().any(|(own, _)| *own == key) || presets().kinds.contains(key) {
+                continue;
+            }
+            let mapped = poi_tags(&tag_map(&[&tags[..], &[(key, value)]].concat()), None);
+            let stated = kind_tags(&mapped, "amenity:restaurant");
+            assert!(kind.is_of("amenity:restaurant", &stated), "{kind:?}");
+            asked += 1;
+        }
+        assert!(asked > 150, "{asked}");
+    }
+
+    #[test]
+    fn a_merged_place_takes_only_what_its_own_map_object_leaves_unsaid() {
+        let tags = |tags: &[&str]| {
+            tags.iter()
+                .map(|tag| (*tag).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            with_unstated(
+                tags(&["cuisine=thai", "building=retail"]),
+                tags(&["cuisine=asian", "sport=tennis"])
+            ),
+            tags(&["cuisine=thai", "building=retail", "sport=tennis"])
+        );
+    }
+
+    #[test]
     fn a_poi_keeps_the_kinds_of_food_its_cuisine_lists() {
         assert_eq!(
             details(&[("cuisine", " Pizza;italian ; pizza;; ")]),
             Some(PoiDetails {
-                cuisine: vec!["pizza".to_string(), "italian".to_string()],
+                tags: vec!["cuisine=pizza".to_string(), "cuisine=italian".to_string()],
                 ..PoiDetails::default()
             })
         );
@@ -1352,7 +1603,7 @@ mod tests {
                 }),
                 opening_hours: Some("Mo-Fr 08:00-18:00;  Sa 09:00-13:00".into()),
                 extent: None,
-                cuisine: Vec::new(),
+                tags: Vec::new(),
             })
         );
         assert_eq!(
@@ -1418,7 +1669,7 @@ mod tests {
                 contact: None,
                 opening_hours: Some("24/7".into()),
                 extent: None,
-                cuisine: Vec::new(),
+                tags: Vec::new(),
             })
         );
         assert_eq!(
