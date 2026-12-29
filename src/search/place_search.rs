@@ -10,7 +10,7 @@ pub(super) struct PlaceSearch<'a> {
     pub(super) judging: judging::Judging<'a>,
 }
 
-type PointKey = (Reverse<Placement>, bool, u8, bool);
+type PointKey = (Reverse<Placement>, bool, (u8, bool), bool, Reverse<u8>);
 
 #[derive(Clone, Copy)]
 enum PlaceOrder {
@@ -36,10 +36,12 @@ impl PlaceSearch<'_> {
                 .iter()
                 .any(|name| search_key(name) == typed))
         };
-        let fame = |hit: &TextSearchHit| -> Result<u8> {
+        let fame = |hit: &TextSearchHit| -> Result<(u8, bool)> {
             Ok(records
                 .prominence(hit.record_id)?
-                .map_or(0, |prominence| prominence.importance))
+                .map_or((0, false), |prominence| {
+                    (prominence.importance, known_abroad(prominence.rank()))
+                }))
         };
         let placement = |hit: &TextSearchHit| typed_places.placement(hit);
         let first = || -> Result<Option<(TextSearchHit, bool)>> {
@@ -55,18 +57,19 @@ impl PlaceSearch<'_> {
                     continue;
                 }
                 let own = search_key(&hit.record.name) == typed;
-                let key = (Reverse(placement(&hit)?), exact(&hit)?, fame(&hit)?, own);
+                let rank = self.row_rank(hit.record_id)?.unwrap_or(u8::MAX);
+                let key = (
+                    Reverse(placement(&hit)?),
+                    exact(&hit)?,
+                    fame(&hit)?,
+                    own,
+                    Reverse(rank),
+                );
                 if best.as_ref().is_none_or(|(held, _)| key > *held) {
                     best = Some((key, hit));
                 }
             }
-            let Some(((_, exact, _, _), hit)) = best else {
-                return Ok(None);
-            };
-            let abroad = records
-                .prominence(hit.record_id)?
-                .is_some_and(|prominence| known_abroad(prominence.rank()));
-            Ok(Some((hit, exact && abroad)))
+            Ok(best.map(|((_, exact, (_, abroad), ..), hit)| (hit, exact && abroad)))
         };
         let point = |hit: &TextSearchHit| hit.record.point.map(|point| [point.lon, point.lat]);
         let tokens = autocomplete_query_tokens(typed.as_deref().unwrap_or_default());
@@ -716,6 +719,7 @@ impl PlaceSearch<'_> {
     pub(super) fn qualified_pois(
         &self,
         options: &TextAutocompleteOptions,
+        named: PoiNames,
     ) -> Result<Vec<TextSearchHit>> {
         let query = options.query.trim();
         let filters = Filters::new(Some("poi"), &options.countries, options.bbox);
@@ -810,6 +814,9 @@ impl PlaceSearch<'_> {
                 .into_iter()
                 .filter_map(|(hit, evidence)| evidence.exact.then_some(hit))
                 .collect::<Vec<_>>();
+            if hits.is_empty() && named == PoiNames::Whole {
+                continue;
+            }
             if hits.is_empty() {
                 let local = TextAutocompleteOptions {
                     query: name.to_string(),
@@ -1034,6 +1041,12 @@ impl PlaceSearch<'_> {
             .map(|(_, hit, by_name)| (hit, by_name))
             .collect())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PoiNames {
+    Whole,
+    Started,
 }
 
 type NamedRun = (Label, String);

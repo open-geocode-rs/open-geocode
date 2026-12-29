@@ -723,6 +723,13 @@ type KeepHit<'a> = &'a dyn Fn(&TextSearchHit, &Names) -> Result<bool>;
 
 const FAME_SCAN: usize = 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lookup {
+    InOrder,
+    AsWritten,
+    Forgiving,
+}
+
 impl TextSearcher {
     fn record_in_scope(&self, options: &TextAutocompleteOptions, record: RowIndex) -> Result<bool> {
         let (layer, lon, lat) = self.pack.records().point(record)?;
@@ -843,7 +850,7 @@ impl TextSearcher {
         &self,
         famed: &Famed,
         options: &TextAutocompleteOptions,
-        more: bool,
+        lookup: Lookup,
         request: &super::Request,
     ) -> Result<Vec<TextSearchHit>> {
         let Some(text) = search_key(options.query.trim()) else {
@@ -857,7 +864,7 @@ impl TextSearcher {
         let any: Keep<'_> = &|_| Ok(true);
         let any_hit: KeepHit<'_> = &|_, _| Ok(true);
         self.famed_in_a_row(famed, options, &tokens, &mut found, (any, any_hit))?;
-        if !more {
+        if lookup == Lookup::InOrder {
             return Ok(found.hits);
         }
         let own_name = |names: &Names| famed.text(names.iter().next().unwrap_or_default());
@@ -934,7 +941,7 @@ impl TextSearcher {
             let starts = |names: &Names| Ok(name_starts_as(&own_name(names)?, &long, false));
             self.famed_in_a_row(famed, options, &long, &mut found, (&starts, any_hit))?;
         }
-        if typed_width(&text) < reach::TYPO_WIDTH {
+        if lookup == Lookup::AsWritten || typed_width(&text) < reach::TYPO_WIDTH {
             return Ok(found.hits);
         }
         let written = tokens.join(" ");

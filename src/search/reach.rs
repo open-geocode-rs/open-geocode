@@ -3,7 +3,11 @@ use std::{
     sync::Arc,
 };
 
-use crate::{error::Result, record::Layer, util::geo::haversine_m};
+use crate::{
+    error::Result,
+    record::{Layer, place_rank},
+    util::geo::haversine_m,
+};
 
 use crate::{
     country::CountryCode,
@@ -14,6 +18,9 @@ use super::{
     BIAS_BANDS, TextAutocompleteOptions, TextSearchHit, TextSearcher, autocomplete_number,
     autocomplete_query_tokens, search_key,
 };
+
+mod typed_street;
+pub(crate) use typed_street::ReadAs;
 
 pub(super) const REACH_BANDS_M: [f64; 7] = [
     50_000.0,
@@ -29,7 +36,7 @@ const REACH_IMPORTANCE: [u8; 7] = [81, 91, 101, 115, 125, 135, 148];
 
 const HOME_DEPTH: usize = 3;
 
-const LOCAL_BANDS: usize = 3;
+pub(super) const LOCAL_BANDS: usize = 3;
 
 pub(crate) const FAME_GROUP: u8 = 30;
 
@@ -117,6 +124,15 @@ struct Ranked {
     strong: bool,
     local: bool,
     yields: bool,
+    settlement: Option<(bool, std::cmp::Reverse<u8>)>,
+    called: Called,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Called {
+    PoiFurtherIn,
+    Otherwise,
+    AsTyped,
 }
 
 #[derive(Debug)]
@@ -140,6 +156,12 @@ impl Folded {
         self.words
             .as_deref()
             .is_some_and(|words| super::words_start_as(words, tokens, typos))
+    }
+
+    fn holds_further_in(&self, tokens: &[String], typos: bool) -> bool {
+        self.words
+            .as_deref()
+            .is_some_and(|words| super::words_held_further_in(words, tokens, typos))
     }
 
     fn key_words(&self) -> impl Iterator<Item = &str> {
@@ -211,6 +233,7 @@ pub(crate) fn rank(
             }
         }
     }
+    let settlements = settlements_named(searcher, options, &key, limit)?;
     let mut home_names = Vec::new();
     for &id in &caller.areas {
         let names = searcher.known_rank_names(id)?;
@@ -221,6 +244,7 @@ pub(crate) fn rank(
         .into_iter()
         .chain(around)
         .chain(famous)
+        .chain(settlements)
         .filter(|hit| seen.insert(hit.record_id))
         .collect::<Vec<_>>();
     let distance_of = |hit: &TextSearchHit| {
@@ -396,6 +420,26 @@ pub(crate) fn rank(
         let local =
             distance.is_some_and(|distance| usize::from(super::focus_band(distance)) < LOCAL_BANDS);
         let strong = strong || local;
+        let named = || {
+            let mut own = folded.own.iter().chain(&folded.alt);
+            own.any(|name| name.words.as_deref().is_some_and(is_typed))
+        };
+        let settlement = if fame.is_none() && is_settlement(&hit.record.layer) && named() {
+            Some((own_whole, size(pack, hit.record_id)?))
+        } else {
+            None
+        };
+        let typos = width >= TYPO_WIDTH;
+        let mut own = folded.own.iter();
+        let called = if own_whole
+            || is_place(&hit.record.layer) && own.any(|name| name.starts_as(&tokens, typos))
+        {
+            Called::AsTyped
+        } else if is_poi && own.any(|name| name.holds_further_in(&tokens, typos)) {
+            Called::PoiFurtherIn
+        } else {
+            Called::Otherwise
+        };
         ranked.push(Ranked {
             hit,
             begins,
@@ -409,6 +453,8 @@ pub(crate) fn rank(
             strong,
             local,
             yields,
+            settlement,
+            called,
         });
     }
 
@@ -463,15 +509,25 @@ pub(crate) fn rank(
 
     let mut out = Vec::new();
     for entries in buckets.into_values().rev() {
+        let one_is_called_so = entries
+            .iter()
+            .any(|entry| entry.tier > Tier::Out && entry.called == Called::AsTyped);
         let (famed, legacy): (Vec<_>, Vec<_>) =
             entries.into_iter().partition(|entry| entry.fame.is_some());
         let (strong, weak): (Vec<_>, Vec<_>) = famed.into_iter().partition(|entry| entry.strong);
         let (weak_local, weak): (Vec<_>, Vec<_>) = weak.into_iter().partition(|entry| entry.local);
-        let (local, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(|entry| entry.local);
+        let (local, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(|entry| {
+            entry.local && !(one_is_called_so && entry.called == Called::PoiFurtherIn)
+        });
+        let (mut settled, legacy): (Vec<_>, Vec<_>) = legacy
+            .into_iter()
+            .partition(|entry| entry.settlement.is_some());
+        settled.sort_by_key(|entry| std::cmp::Reverse(entry.settlement));
         out.extend(fame_ordered(strong));
         out.extend(fame_ordered(weak_local));
         out.extend(local);
         out.extend(fame_ordered(weak));
+        out.extend(settled);
         out.extend(legacy);
     }
     if let Some(at) = out
@@ -494,6 +550,68 @@ pub(crate) fn rank(
     let mut out = out.into_iter().map(|entry| entry.hit).collect::<Vec<_>>();
     out.truncate(limit);
     Ok(out)
+}
+
+fn is_settlement(layer: &str) -> bool {
+    is_place(layer)
+        && ![Layer::Neighbourhood, Layer::Place]
+            .map(Layer::as_str)
+            .contains(&layer)
+}
+
+fn size(pack: &Reader, record_id: RowIndex) -> Result<std::cmp::Reverse<u8>> {
+    let rank = pack
+        .records()
+        .place_type(record_id)?
+        .as_deref()
+        .and_then(place_rank);
+    Ok(std::cmp::Reverse(rank.unwrap_or(u8::MAX)))
+}
+
+fn settlements_named(
+    searcher: &TextSearcher,
+    options: &TextAutocompleteOptions,
+    name: &str,
+    limit: usize,
+) -> Result<Vec<TextSearchHit>> {
+    let records = searcher.pack.records();
+    let mut found = Vec::new();
+    for id in searcher.queries().area_rows(name)? {
+        if !is_settlement(records.header(id)?.layer.as_str()) {
+            continue;
+        }
+        let known = records
+            .prominence(id)?
+            .map_or(0, |prominence| prominence.importance);
+        let (_, lon, lat) = records.point(id)?;
+        let distance = options.focus.map_or(0.0, |[from_lon, from_lat]| {
+            haversine_m(from_lon, from_lat, lon, lat)
+        });
+        found.push((
+            std::cmp::Reverse((known, size(&searcher.pack, id)?)),
+            distance,
+            id,
+        ));
+    }
+    found.sort_by(
+        |(rank, distance, id), (other_rank, other_distance, other)| {
+            rank.cmp(other_rank)
+                .then(distance.total_cmp(other_distance))
+                .then(id.cmp(other))
+        },
+    );
+    let mut settlements = Vec::new();
+    for (_, _, id) in found {
+        if settlements.len() == limit {
+            break;
+        }
+        let mut hit = TextSearchHit::of_record(id, searcher.pack.record_summary(id)?);
+        if searcher.in_scope(options, &hit)? {
+            hit.highlights = super::typed_highlights(&options.query, &hit.record.label);
+            settlements.push(hit);
+        }
+    }
+    Ok(settlements)
 }
 
 fn fame_ordered(mut famed: Vec<Ranked>) -> impl Iterator<Item = Ranked> {
@@ -596,6 +714,11 @@ fn merge_items(pack: &Reader, ranked: Vec<Ranked>) -> Result<Vec<Ranked>> {
             held.own_whole |= entry.own_whole;
             held.tier = held.tier.max(entry.tier);
             held.fame = held.fame.max(entry.fame);
+            held.settlement = match (held.settlement, entry.settlement) {
+                (Some(one), Some(other)) => Some(one.max(other)),
+                (one, other) => one.or(other),
+            };
+            held.called = held.called.max(entry.called);
             continue 'entries;
         }
         kept.push((entry, entry_item));

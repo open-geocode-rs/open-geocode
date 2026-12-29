@@ -41,10 +41,10 @@ use crate::{
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{
-        AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT,
-        TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher, TypedPlaces,
-        autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
-        name_starts_as, suggest, typed_highlights,
+        AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT, LastWord,
+        PoiNames, ReadAs, TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
+        TypedPlaces, autocomplete_tokens, category_typo, effective_autocomplete_limit,
+        effective_limit, explained, name_starts_as, street_name, suggest, typed_highlights,
     },
     util::geo::haversine_m,
     util::{fold::search_key, hilbert::hilbert_key},
@@ -844,6 +844,11 @@ fn text_request(params: TextParams) -> Result<TextSearchOptions, Problem> {
 /// When nothing starts as typed, the words are matched in any order, as the
 /// area a result is in (`starbucks ballard`) and as the words an
 /// abbreviation stands for (`pike pl mkt`, `2101 n 34`).
+///
+/// When nothing is found that way either, one wrong, missing or extra first
+/// letter of a word is forgiven (`wportlaan` for `sportlaan`), and then an
+/// address of several words is answered with the place it states, marked
+/// `fallback`, as `/geocode` does.
 #[utoipa::path(
     get,
     path = "/autocomplete",
@@ -970,8 +975,55 @@ fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteReque
 }
 
 fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<ForwardCollection> {
-    let options = named.request.0.clone();
-    suggestions(state, options, named, &state.searcher.request())
+    let (options, layer) = &named.request;
+    let request = state.searcher.request();
+    let mut collection = suggestions(state, options.clone(), named, &request)?;
+    if !collection.features.is_empty() {
+        return Ok(collection);
+    }
+    for query in state.searcher.respelled(&state.places, &options.query)? {
+        let respelled = TextAutocompleteOptions {
+            query,
+            ..options.clone()
+        };
+        let found = suggestions(state, respelled, named, &request)?;
+        if !found.features.is_empty() {
+            collection.features = found.features;
+            return Ok(collection);
+        }
+    }
+    if layer.is_none() && autocomplete_tokens(&options.query).len() > 1 {
+        let whole = TextSearchOptions {
+            limit: effective_autocomplete_limit(options.limit),
+            ..options.clone()
+        };
+        let mut hits = state.searcher.search_within(&whole, &request)?;
+        for hit in &mut hits {
+            hit.matched = Default::default();
+            hit.highlights = typed_highlights(&whole.query, &hit.record.label);
+        }
+        collection = api::forward_collection(&state.pack, whole.query, hits)?;
+        finish_suggestions(state, &mut collection, options.focus, named)?;
+    }
+    Ok(collection)
+}
+
+fn finish_suggestions(
+    state: &AppState,
+    collection: &mut ForwardCollection,
+    focus: Option<[f64; 2]>,
+    named: &AutocompleteRequest,
+) -> Result<()> {
+    if named.lists_hierarchy {
+        collection.list_hierarchies(&state.pack)?;
+    }
+    api::measure_from(collection, focus);
+    api::localize_forward_with_streets(
+        &state.pack,
+        state.searcher.spatial(),
+        collection,
+        &named.languages,
+    )
 }
 
 fn suggestions(
@@ -1003,6 +1055,7 @@ fn suggestions(
     } else {
         loop {
             let limit = effective_autocomplete_limit(options.limit);
+            let mut read_as = ReadAs::Name;
             let mut hits = match layer {
                 Some(Layer::Poi) => {
                     let options = TextAutocompleteOptions {
@@ -1066,6 +1119,9 @@ fn suggestions(
                             &typed,
                         )?;
                         let kind = if kind > 0 && said_here()? { kind } else { 0 };
+                        if kind > 0 {
+                            read_as = ReadAs::Kind;
+                        }
                         let rest = named.split_off(kind);
                         let ranked = crate::search::rank_places(
                             &state.searcher,
@@ -1114,6 +1170,9 @@ fn suggestions(
             let mut hits = places_before_their_access_points(hits);
             state
                 .searcher
+                .seat_typed_street(&options, &typed, read_as, &mut hits, asked)?;
+            state
+                .searcher
                 .follow_stated(&options, &mut hits, limit, request)?;
             typed.finish(&mut hits)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
@@ -1133,16 +1192,7 @@ fn suggestions(
             options.limit = more;
         }
     };
-    if named.lists_hierarchy {
-        collection.list_hierarchies(&state.pack)?;
-    }
-    api::measure_from(&mut collection, focus);
-    api::localize_forward_with_streets(
-        &state.pack,
-        state.searcher.spatial(),
-        &mut collection,
-        languages,
-    )?;
+    finish_suggestions(state, &mut collection, focus, named)?;
     if languages.is_empty() {
         api::localize_to_query(&state.pack, &mut collection, &options.query);
     }
@@ -1356,9 +1406,13 @@ fn nearest_of_category(
     if !may_lead {
         return Ok((named, 0));
     }
+    let tokens = autocomplete_tokens(&options.query);
+    let said = named.iter().filter(|hit| says_name(&options.query, hit));
     let (request, through_typo) = match exact {
         Some(request) => (request, false),
-        None if !typos => return Ok((named, 0)),
+        None if !typos || explained(&options.query, said, LastWord::MayBeBegun) => {
+            return Ok((named, 0));
+        }
         None => match categories::of_request_with(&options.query, category_typo) {
             Some(request) => (
                 categories::Request {
@@ -1374,7 +1428,6 @@ fn nearest_of_category(
         return Ok((named, 0));
     }
     let typed = search_key(&options.query);
-    let tokens = autocomplete_tokens(&options.query);
     let near = |hit: &TextSearchHit| {
         options.focus.is_some_and(|[lon, lat]| {
             hit.record
@@ -1410,11 +1463,7 @@ fn nearest_of_category(
             typed_places.request(),
         )
     };
-    let narrow = if request.whole {
-        categories::named_by(&options.query)
-    } else {
-        Vec::new()
-    };
+    let narrow = categories::named_by(&request.kind);
     let mut hits = if narrow.is_empty() || narrow.len() == categories.len() {
         of_kinds(&categories)?
     } else {
@@ -1439,6 +1488,31 @@ fn nearest_of_category(
         }
     }
     Ok((hits, kind))
+}
+
+fn name_or_street(hit: &TextSearchHit) -> &str {
+    match Layer::parse(&hit.record.layer) {
+        Some(Layer::Address | Layer::Interpolation) => street_name(&hit.record),
+        _ => &hit.record.name,
+    }
+}
+
+fn says_name(typed: &str, hit: &TextSearchHit) -> bool {
+    search_key(typed)
+        .zip(search_key(name_or_street(hit)))
+        .is_some_and(|(typed, name)| {
+            typed != name && format!(" {typed} ").contains(&format!(" {name} "))
+        })
+}
+
+fn leads_typed(hit: &TextSearchHit, typed: &str) -> bool {
+    search_key(typed)
+        .zip(search_key(name_or_street(hit)))
+        .is_some_and(|(typed, name)| {
+            typed
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
 }
 
 fn prefer_poi_names(
@@ -1486,8 +1560,17 @@ fn prefer_poi_names(
     }) {
         return Ok((hits, false));
     }
-    let mut qualified = state.places.qualified_pois(options, request)?;
-    if qualified.is_empty() {
+    let led = hits.first().is_some_and(|hit| {
+        hit.record.layer != Layer::Poi.as_str() && leads_typed(hit, &options.query)
+    });
+    let names = if led || explained(&options.query, &hits, LastWord::Whole) {
+        PoiNames::Whole
+    } else {
+        PoiNames::Started
+    };
+    let mut qualified = state.places.qualified_pois(options, names, request)?;
+    if qualified.is_empty() || led && !qualified.iter().any(|hit| leads_typed(hit, &options.query))
+    {
         return Ok((hits, false));
     }
     hits.retain(|hit| {
@@ -3098,13 +3181,143 @@ pub(crate) mod router_tests {
         );
     }
 
+    fn write_towns_among_namesakes(writer: &mut PackFixture) -> [&'static str; 8] {
+        use crate::record::{PlaceLayer, Record};
+
+        let towns = [
+            ("Limbricht", "hoek"),
+            ("Mill", "erstraat"),
+            ("Ørsta", "vegen"),
+            ("Québec", "oise"),
+            ("Калуга", "ская"),
+            ("Αθήνα", "ς"),
+            ("Đông Hà", "nh"),
+            ("Springfield", "ville"),
+        ];
+        let mut ids = 1..;
+        let mut add = |record: Record| writer.add(&record, None).expect("record");
+        for (east, (town, ending)) in towns.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            for id in ids.by_ref().take(12) {
+                for name in [format!("{town}{ending}"), format!("{town} Halte")] {
+                    let stop = poi(id, &name, "highway:bus_stop", [at[0] + 0.2, at[1]]);
+                    add(Record::Poi(stop));
+                }
+            }
+            let id = ids.next().expect("an id");
+            add(Record::Place(
+                PlaceLayer::Locality,
+                place(id, town, "village", at),
+            ));
+        }
+        towns.map(|(town, _)| town)
+    }
+
+    async fn suggested(router: &Router, typed: &str, limit: usize) -> serde_json::Value {
+        let query = serde_urlencoded::to_string([("q", typed)]).expect("query");
+        let path = format!("/autocomplete?{query}&limit={limit}");
+        get_ok(router, &path).await["features"].take()
+    }
+
+    #[tokio::test]
+    async fn a_town_typed_in_full_leads_what_only_begins_with_its_name_in_every_script() {
+        let dir = TempDir::new("autocomplete-town-in-full");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let towns = write_towns_among_namesakes(&mut writer);
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for town in towns {
+            for typed in [town.to_string(), town.to_lowercase(), format!("{town} ")] {
+                for limit in [1, 5, 20] {
+                    let found = suggested(&router, &typed, limit).await;
+                    let first = &found[0]["properties"];
+                    assert_eq!(first["name"], town, "{typed:?} at {limit}");
+                    assert_eq!(first["layer"], "locality", "{typed:?} at {limit}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_wrong_first_letter_is_forgiven_only_when_nothing_else_is_found() {
+        let dir = TempDir::new("autocomplete-first-letter");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let towns = write_towns_among_namesakes(&mut writer);
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for town in towns.into_iter().filter(|town| town.chars().count() > 4) {
+            let rest = town.chars().skip(1).collect::<String>();
+            if rest.contains(' ') {
+                continue;
+            }
+            let mut letters = town.to_lowercase().chars().collect::<Vec<_>>();
+            letters.swap(0, 1);
+            let swapped = letters.into_iter().collect::<String>();
+            for typed in [
+                format!("z{rest}"),
+                format!("x{town}"),
+                rest.clone(),
+                swapped,
+            ] {
+                let found = suggested(&router, &typed, 5).await;
+                assert_eq!(found[0]["properties"]["name"], town, "{typed:?}");
+            }
+            let two = format!("zz{}", rest.chars().skip(1).collect::<String>());
+            let found = suggested(&router, &two, 5).await;
+            assert_eq!(
+                found,
+                serde_json::json!([]),
+                "{two:?} has two wrong letters"
+            );
+        }
+        let found = suggested(&router, "Mill", 20).await;
+        let names = found.as_array().expect("features");
+        assert!(
+            names.iter().all(|found| found["properties"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Mill"))),
+            "a word the Pack holds is never respelt"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_text_no_suggestion_answers_is_searched_as_a_whole_and_answered_as_a_suggestion() {
+        let dir = TempDir::new("autocomplete-whole-text");
+        let (router, scenes) = router_of_scenes(&dir);
+        for Scene {
+            street, town, at, ..
+        } in scenes
+        {
+            let typed = format!("{street} 4711, {town}");
+            let found = suggested(&router, &typed, 5).await;
+            let first = &found[0]["properties"];
+            assert_eq!(first["name"], street, "{typed:?}");
+            assert!(stands_at(&found[0], at), "{typed:?}");
+            assert!(first.get("match").is_none(), "{typed:?}");
+            let said = &first["highlights"][0];
+            assert_eq!(said["start"], 0, "{typed:?}");
+        }
+    }
+
     struct Scene {
         street: &'static str,
         town: &'static str,
+        longer_town: &'static str,
+        called_abroad: &'static str,
         at: [f64; 2],
     }
 
     const LONGER_TOWN_OFF: f64 = 0.4;
+
+    fn stands_at(found: &serde_json::Value, [lon, lat]: [f64; 2]) -> bool {
+        let near = |at: usize, middle: f64| {
+            let side = found["geometry"]["coordinates"][at].as_f64();
+            side.is_some_and(|side| (side - middle).abs() < 0.01)
+        };
+        near(0, lon) && near(1, lat)
+    }
 
     fn write_scenes(writer: &mut PackFixture) -> Vec<Scene> {
         use crate::pack::RowIndex;
@@ -3113,12 +3326,16 @@ pub(crate) mod router_tests {
         let mut ids = 1..;
         let mut add = |record: Record, town: Option<RowIndex>| {
             let context = town.and_then(|town| within(&[(PlaceLayer::Locality, town)]));
-            writer.add(&record, context).expect("record")
+            let row = writer.add(&record, context).expect("record");
+            if let Record::Place(_, area) = &record {
+                writer.name_area(row, area);
+            }
+            row
         };
         [
             ("Parklaan", "Groningen", "Midden-Groningen", "Gröningen"),
             ("Station Road", "Mill", "Upper Mill", "Moulin"),
-            ("Rue du Moulin", "Orbe", "Orbe Village", "Urba"),
+            ("Rue du Moulin", "Orbe", "Orbe-sur-Lac", "Urba"),
             ("Storgata", "Ørsta", "Nedre Ørsta", "Oersta"),
             ("Садовая улица", "Калуга", "Новая Калуга", "Kaluga"),
             ("Ερμού", "Αθήνα", "Νέα Αθήνα", "Athens"),
@@ -3129,13 +3346,13 @@ pub(crate) mod router_tests {
         .map(|(east, (street, town, longer_town, called_abroad))| {
             let at = [east as f64 * 10.0, 20.0 + east as f64];
             let mut id = || ids.next().expect("an id");
-            let road = |id, name: &str, [lon, lat]: [f64; 2]| {
+            let road = |id, name: &str, town: &str, [lon, lat]: [f64; 2]| {
                 Record::Street(StreetRecord {
                     other_ways: Default::default(),
                     language_names: Vec::new(),
                     road_class: RoadClass::Residential,
                     alt_names: Vec::new(),
-                    locality: None,
+                    locality: Some(town.to_string()),
                     name: name.to_string(),
                     geometry: point_geometry(lon, lat),
                     representative_point: [lon, lat],
@@ -3153,7 +3370,7 @@ pub(crate) mod router_tests {
                 }
                 let held = add(Record::Place(PlaceLayer::Locality, settled), None);
                 add(
-                    road(id(), street, [middle[0] + 0.001, middle[1]]),
+                    road(id(), street, name, [middle[0] + 0.001, middle[1]]),
                     Some(held),
                 );
                 for prefix in ["Klein", "Groot"] {
@@ -3181,9 +3398,23 @@ pub(crate) mod router_tests {
                     None,
                 );
             }
-            Scene { street, town, at }
+            Scene {
+                street,
+                town,
+                longer_town,
+                called_abroad,
+                at,
+            }
         })
         .collect()
+    }
+
+    fn router_of_scenes(dir: &TempDir) -> (Router, Vec<Scene>) {
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let scenes = write_scenes(&mut writer);
+        writer.finish().expect("finish");
+        (build_router(state_for(&pack, true), None, None), scenes)
     }
 
     #[test]
@@ -3346,6 +3577,690 @@ pub(crate) mod router_tests {
                 first,
                 "{text:?} from {focus:?}"
             );
+        }
+    }
+
+    const STREETS_AMONG_HOLDERS: [(&str, [&str; 3]); 13] = [
+        (
+            "Vorkel Street",
+            [
+                "Quimby Street Vorkel Temple",
+                "Vorkel Street Temple",
+                "St. Vorkel's Temple",
+            ],
+        ),
+        (
+            "Vorkel Street West",
+            [
+                "West Quimby Street Vorkel Temple",
+                "Vorkel Street West Temple",
+                "West Vorkel Street",
+            ],
+        ),
+        (
+            "Vorkelstraße",
+            [
+                "Kapelle Vorkelstraße",
+                "Vorkelstraße Kapelle",
+                "Quimb Vorkelstr. Kapelle",
+            ],
+        ),
+        (
+            "Vorkelstraat",
+            [
+                "Kapel Vorkelstraat",
+                "Vorkelstraat Kapel",
+                "Oude Vorkelstraat Kapel",
+            ],
+        ),
+        (
+            "Avenue Vorkel",
+            [
+                "Temple Avenue Vorkel",
+                "Avenue Vorkel Temple",
+                "Vorkel Temple Avenue",
+            ],
+        ),
+        (
+            "Calle Vorkel",
+            [
+                "Templo Calle Vorkel",
+                "Calle Vorkel Templo",
+                "Vorkel Templo Calle",
+            ],
+        ),
+        (
+            "Воркельская улица",
+            [
+                "Храм Воркельская улица",
+                "Воркельская улица Храм",
+                "улица Храм Воркельская",
+            ],
+        ),
+        (
+            "Οδός Βορκέλη",
+            [
+                "Ναός Οδός Βορκέλη",
+                "Οδός Βορκέλη Ναός",
+                "Βορκέλη Ναός Οδός",
+            ],
+        ),
+        (
+            "شارع فوركل",
+            ["معبد شارع فوركل", "شارع فوركل معبد", "فوركل معبد شارع"],
+        ),
+        (
+            "Đường Vorkên",
+            [
+                "Chùa Đường Vorkên",
+                "Đường Vorkên Chùa",
+                "Vorkên Chùa Đường",
+            ],
+        ),
+        (
+            "Vorkel Caddesi",
+            [
+                "Tapınak Vorkel Caddesi",
+                "Vorkel Caddesi Tapınak",
+                "Caddesi Tapınak Vorkel",
+            ],
+        ),
+        ("沃克尔路", ["沃克尔路寺", "沃克尔路步行街", "老沃克尔路寺"]),
+        (
+            "Vorkelón",
+            [
+                "Teatro Vorkelón",
+                "Vorkelón Teatro",
+                "Plaza Vorkelón Teatro",
+            ],
+        ),
+    ];
+
+    fn known_for(importance: u8) -> crate::record::Prominence {
+        crate::record::Prominence {
+            importance,
+            ..Default::default()
+        }
+    }
+
+    fn street_called(id: i64, name: &str, [lon, lat]: [f64; 2]) -> crate::record::Record {
+        crate::record::Record::Street(crate::record::StreetRecord {
+            other_ways: Default::default(),
+            language_names: Vec::new(),
+            road_class: crate::record::RoadClass::Residential,
+            alt_names: Vec::new(),
+            locality: None,
+            name: name.to_string(),
+            geometry: point_geometry(lon, lat),
+            representative_point: [lon, lat],
+            source: SourceProvenance::osm(ObjectType::Way, id),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_street_typed_in_full_or_shortened_leads_places_that_hold_its_words() {
+        for importance in [0, 90, 150] {
+            let dir = TempDir::new("autocomplete-street-among-holders");
+            let pack = dir.join("pack");
+            let mut writer = PackFixture::create(&pack).expect("writer");
+            let mut ids = 1..;
+            for (east, (street, holders)) in STREETS_AMONG_HOLDERS.into_iter().enumerate() {
+                let at = [east as f64 * 10.0, 20.0];
+                let mut id = || ids.next().expect("an id");
+                let mut records = vec![street_called(id(), street, [at[0] + 0.1, at[1]])];
+                for step in 1..=12 {
+                    let holder = holders[step % holders.len()];
+                    let beside = [at[0] + step as f64 * 0.001, at[1]];
+                    let mut holder = poi(id(), holder, "amenity:place_of_worship", beside);
+                    holder.prominence = known_for(importance);
+                    records.push(holder.into());
+                }
+                for record in records {
+                    writer.add(&record, None).expect("record");
+                }
+            }
+            writer.finish().expect("finish");
+            let router = build_router(state_for(&pack, true), None, None);
+            let mut shortened = 0;
+            for (east, (street, _)) in STREETS_AMONG_HOLDERS.into_iter().enumerate() {
+                let words = autocomplete_tokens(street);
+                let mut texts = vec![street.to_string(), street.to_lowercase()];
+                for (at, word) in words.iter().enumerate() {
+                    for form in crate::parse::lattice::forms_both_ways(word) {
+                        let mut words = words.clone();
+                        words[at] = form;
+                        texts.push(words.join(" "));
+                        shortened += 1;
+                    }
+                }
+                for typed in texts {
+                    for limit in ["1", "5", "20"] {
+                        let query = serde_urlencoded::to_string([
+                            ("q", typed.as_str()),
+                            ("focus", &format!("{},20", east as f64 * 10.0)),
+                            ("limit", limit),
+                        ])
+                        .expect("query");
+                        let found = get_ok(&router, &format!("/autocomplete?{query}")).await;
+                        let first = &found["features"][0]["properties"];
+                        assert_eq!(first["name"], street, "{typed:?} at {limit}, {importance}");
+                        assert_eq!(first["layer"], "street", "{typed:?} at {limit}");
+                    }
+                }
+            }
+            assert!(shortened > 20, "{shortened} shortened texts");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_street_typed_without_its_direction_leads_places_that_hold_its_words() {
+        const EVERY: usize = 7;
+        let directions = include_str!("../parse/lattice/data/directionals.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('|').next())
+            .filter(|word| word.chars().count() > 2 && word.chars().all(char::is_alphabetic))
+            .step_by(EVERY)
+            .collect::<Vec<_>>();
+        assert!(directions.len() > 30, "{directions:?}");
+        let dir = TempDir::new("autocomplete-street-without-direction");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let spot = |at: usize| [(at % 30) as f64 * 5.0, (at / 30) as f64 * 5.0];
+        let mut ids = 1..;
+        let mut id = || ids.next().expect("an id");
+        for (at, direction) in directions.iter().enumerate() {
+            for (side, street) in [
+                (0, format!("Vorkel Street {direction}")),
+                (1, format!("{direction} Vorkel Street")),
+            ] {
+                let [lon, lat] = spot(2 * at + side);
+                let mut records = vec![street_called(id(), &street, [lon + 0.1, lat])];
+                for step in 1..=8 {
+                    let holder = ["Vorkel Street Temple", "Quimby Street Vorkel Temple"][step % 2];
+                    let beside = [lon + step as f64 * 0.001, lat];
+                    let mut holder = poi(id(), holder, "amenity:place_of_worship", beside);
+                    holder.prominence = known_for(90);
+                    records.push(holder.into());
+                }
+                for record in records {
+                    writer.add(&record, None).expect("record");
+                }
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (at, direction) in directions.iter().enumerate() {
+            for side in 0..2 {
+                let [lon, lat] = spot(2 * at + side);
+                for typed in ["vorkel street", "vorkel st", "Vorkel St."] {
+                    let query = serde_urlencoded::to_string([
+                        ("q", typed),
+                        ("focus", &format!("{lon},{lat}")),
+                        ("limit", "5"),
+                    ])
+                    .expect("query");
+                    let found = get_ok(&router, &format!("/autocomplete?{query}")).await;
+                    let first = &found["features"][0]["properties"];
+                    assert_eq!(first["layer"], "street", "{typed:?}, {direction:?} {side}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_street_that_begins_with_what_is_typed_keeps_a_row_among_nearer_holders() {
+        let named = [
+            ("Vorkelin Avenue", "Quimb Vorkelin", "Vorkelinmart"),
+            ("Vorkelinstraße", "Quimb Vorkelin", "Vorkelinmarkt"),
+            ("Воркелинская улица", "Аптека Воркелин", "Воркелинмаркет"),
+            ("Βορκελίνου", "Φαρμακείο Βορκελίνου", "Βορκελίνμαρτ"),
+            ("Đường Vorkelin", "Nhà thuốc Đường Vorkelin", "Đường Vor"),
+            ("फोर्केलिन मार्ग", "दवा फोर्केलिन", "फोर्केलिनमार्ट"),
+            ("فوركلين شارع", "صيدلية فوركلين", "فوركلينمارت"),
+        ];
+        let dir = TempDir::new("autocomplete-street-keeps-a-row");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        for (east, (street, holder, begins)) in named.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0];
+            let mut id = || ids.next().expect("an id");
+            let mut records = vec![
+                street_called(id(), street, [at[0] + 0.15, at[1]]),
+                poi(id(), begins, "shop:chemist", at).into(),
+            ];
+            for step in 1..=25 {
+                let beside = [at[0] + f64::from(step) * 0.001, at[1]];
+                let holder = format!("{holder} {step}");
+                records.push(poi(id(), &holder, "amenity:pharmacy", beside).into());
+            }
+            for record in records {
+                writer.add(&record, None).expect("record");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (east, (street, ..)) in named.into_iter().enumerate() {
+            let letters = street.chars().collect::<Vec<_>>();
+            for typed in 4..=7 {
+                let typed = letters[..typed].iter().collect::<String>();
+                let ask = async |limit: usize| {
+                    let query = serde_urlencoded::to_string([
+                        ("q", typed.as_str()),
+                        ("focus", &format!("{},20", east as f64 * 10.0)),
+                        ("limit", &limit.to_string()),
+                    ])
+                    .expect("query");
+                    get_ok(&router, &format!("/autocomplete?{query}")).await["features"].take()
+                };
+                let first = ask(1).await[0]["properties"]["name"].take();
+                for limit in [3, 5, 8, 20] {
+                    let found = ask(limit).await;
+                    let rows = found.as_array().expect("features");
+                    let at = rows
+                        .iter()
+                        .position(|row| row["properties"]["name"] == street);
+                    assert!(
+                        at.is_some_and(|at| at <= 2),
+                        "{typed:?} at {limit}: {rows:?}"
+                    );
+                    assert_eq!(rows[0]["properties"]["name"], first, "{typed:?} at {limit}");
+                    assert_eq!(rows.len(), limit, "{typed:?} at {limit}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_row_kept_for_a_street_is_never_taken_from_a_town() {
+        use crate::record::{PlaceLayer, Record};
+
+        const ROWS: usize = 5;
+        let begins = [
+            ("Vork", ["elin", "asta", "omir", "una", "ivel"]),
+            ("Ворк", ["елин", "аста", "омир", "уна", "ивел"]),
+            ("Βορκ", ["ελιν", "αστα", "ομιρ", "ουνα", "ιβελ"]),
+            ("فورك", ["لين", "استا", "ومير", "ونا", "يفل"]),
+            ("फोरक", ["लिन", "सता", "मिर", "वना", "विल"]),
+        ];
+        let dir = TempDir::new("autocomplete-street-and-towns");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let mut id = || ids.next().expect("an id");
+        for (east, (begin, ends)) in begins.into_iter().enumerate() {
+            for towns in 0..=ROWS {
+                let [lon, lat] = [east as f64 * 10.0, towns as f64 * 5.0];
+                for (town, end) in ends.into_iter().take(towns).enumerate() {
+                    let name = format!("{begin}{end}");
+                    let town = place(id(), &name, "town", [lon + town as f64 * 0.01, lat]);
+                    let town = Record::Place(PlaceLayer::Locality, town);
+                    writer.add(&town, None).expect("town");
+                }
+                for step in 1..=9 {
+                    let at = [lon + f64::from(step) * 0.001, lat];
+                    let shop = poi(
+                        id(),
+                        &format!("{begin}{} {step}", ends[4]),
+                        "shop:chemist",
+                        at,
+                    );
+                    writer.add(&shop.into(), None).expect("shop");
+                }
+                let street = street_called(
+                    id(),
+                    &format!("{begin}{} {begin}", ends[3]),
+                    [lon + 0.2, lat],
+                );
+                writer.add(&street, None).expect("street");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let mut streets = 0;
+        for (east, (begin, _)) in begins.into_iter().enumerate() {
+            for towns in 0..=ROWS {
+                let focus = format!("{},{}", east as f64 * 10.0, towns as f64 * 5.0);
+                let limit = ROWS.to_string();
+                let query = [("q", begin), ("focus", &focus), ("limit", &limit)];
+                let query = serde_urlencoded::to_string(query).expect("query");
+                let found = get_ok(&router, &format!("/autocomplete?{query}")).await;
+                let rows = found["features"].as_array().expect("features");
+                let of = |layer: &str| {
+                    rows.iter()
+                        .filter(|row| row["properties"]["layer"] == layer)
+                        .count()
+                };
+                assert_eq!(rows.len(), ROWS, "{begin} {towns}");
+                assert_eq!(of("locality"), towns, "{begin} {towns}: {rows:?}");
+                assert_eq!(of("street"), usize::from(towns < ROWS), "{begin} {towns}");
+                streets += of("street");
+            }
+        }
+        assert_eq!(streets, begins.len() * ROWS);
+    }
+
+    #[tokio::test]
+    async fn the_street_around_the_corner_is_not_crowded_out_by_namesakes_a_town_away() {
+        let dir = TempDir::new("autocomplete-around-the-corner");
+        let (router, scenes) = router_of_scenes(&dir);
+        for Scene { street, at, .. } in scenes {
+            let query = serde_urlencoded::to_string([
+                ("q", street),
+                ("focus", &format!("{},{}", at[0], at[1])),
+            ])
+            .expect("query");
+            for limit in [1, 5, 20] {
+                let path = format!("/autocomplete?{query}&limit={limit}");
+                let found = send(&router, request("GET", &path)).await.json();
+                let first = &found["features"][0]["properties"];
+                assert_eq!(first["name"], street, "at {limit}");
+                assert_eq!(first["layer"], "street", "{street:?} at {limit}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_called_as_typed_leads_a_nearer_place_that_only_holds_the_word() {
+        use crate::record::{PlaceLayer, Record, RoadClass, StreetRecord};
+
+        #[derive(Debug, Clone, Copy)]
+        enum Beside {
+            Area(PlaceLayer),
+            Street,
+            Shop,
+            OnlyBegun,
+        }
+        let named = [
+            ("Kreuzberg", "Liebling Kreuzberg Zeiten"),
+            ("Muette", "Maison de retraite Muette"),
+            ("Miranda", "Centro Cultural Miranda"),
+            ("Арбат", "Кофейня Арбат"),
+            ("Καλλιθέα", "Φαρμακείο Καλλιθέα"),
+            ("Đống Đa", "Nhà thuốc Đống Đa"),
+        ];
+        for beside in [
+            Beside::Area(PlaceLayer::Neighbourhood),
+            Beside::Area(PlaceLayer::Locality),
+            Beside::Street,
+            Beside::Shop,
+            Beside::OnlyBegun,
+        ] {
+            let dir = TempDir::new("autocomplete-called-as-typed-before-nearer-holder");
+            let pack = dir.join("pack");
+            let mut writer = PackFixture::create(&pack).expect("writer");
+            let mut ids = 1..;
+            for (east, (name, holder)) in named.into_iter().enumerate() {
+                let at = [east as f64 * 10.0, 20.0];
+                let off = [at[0] + 0.1, at[1]];
+                let mut id = || ids.next().expect("an id");
+                let holder = poi(id(), holder, "amenity:social_facility", at);
+                let beside = match beside {
+                    Beside::Area(layer) => Record::Place(layer, place(id(), name, "suburb", off)),
+                    Beside::Street => Record::Street(StreetRecord {
+                        other_ways: Default::default(),
+                        language_names: Vec::new(),
+                        road_class: RoadClass::Residential,
+                        alt_names: Vec::new(),
+                        locality: None,
+                        name: name.to_string(),
+                        geometry: point_geometry(off[0], off[1]),
+                        representative_point: off,
+                        source: SourceProvenance::osm(ObjectType::Way, id()),
+                    }),
+                    Beside::Shop => Record::Poi(poi(id(), name, "shop:books", off)),
+                    Beside::OnlyBegun => {
+                        Record::Poi(poi(id(), &format!("{name} 24"), "amenity:taxi", off))
+                    }
+                };
+                for record in [Record::Poi(holder), beside] {
+                    writer.add(&record, None).expect("record");
+                }
+            }
+            writer.finish().expect("finish");
+            let router = build_router(state_for(&pack, true), None, None);
+            for (east, (name, holder)) in named.into_iter().enumerate() {
+                let letters = name.chars().collect::<Vec<_>>();
+                for typed in letters.len().div_ceil(2)..=letters.len() {
+                    let whole = typed == letters.len();
+                    let typed = letters[..typed].iter().collect::<String>();
+                    let expected = match beside {
+                        Beside::Area(_) => name,
+                        Beside::Street | Beside::Shop if whole => name,
+                        Beside::OnlyBegun => holder,
+                        Beside::Street | Beside::Shop => continue,
+                    };
+                    for limit in ["1", "5", "20"] {
+                        let query = serde_urlencoded::to_string([
+                            ("q", typed.as_str()),
+                            ("focus", &format!("{},20", east as f64 * 10.0)),
+                            ("limit", limit),
+                        ])
+                        .expect("query");
+                        let found = get_ok(&router, format!("/autocomplete?{query}")).await;
+                        let first = &found["features"][0]["properties"]["name"];
+                        assert_eq!(first, expected, "{typed:?} at {limit}, {beside:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_street_with_its_town_leads_namesakes_longer_names_and_misread_kinds() {
+        let dir = TempDir::new("autocomplete-street-with-town");
+        let (router, scenes) = router_of_scenes(&dir);
+        for Scene {
+            street,
+            town,
+            longer_town,
+            at,
+            ..
+        } in &scenes
+        {
+            for (asked, off) in [(town, 0.0), (longer_town, LONGER_TOWN_OFF)] {
+                for (typed, town_first) in [
+                    (format!("{street}, {asked}"), false),
+                    (format!("{asked} {street}"), true),
+                ] {
+                    let found = suggested(&router, &typed, 5).await;
+                    let first = &found[0]["properties"];
+                    assert_eq!(first["name"], *street, "{typed:?}");
+                    assert_eq!(first["layer"], "street", "{typed:?}");
+                    let there = stands_at(&found[0], [at[0] + off, at[1]]);
+                    assert!(there || town_first, "{typed:?}");
+                }
+            }
+        }
+        assert!(category_typo("parklaan").is_some());
+        for Scene { town, at, .. } in scenes {
+            let query = serde_urlencoded::to_string([
+                ("q", format!("parkng, {town}")),
+                ("focus", format!("{},{}", at[0], at[1])),
+            ])
+            .expect("query");
+            let path = format!("/autocomplete?{query}");
+            let found = send(&router, request("GET", &path)).await.json();
+            let first = &found["features"][0];
+            assert_eq!(first["properties"]["name"], "P1", "{town:?}");
+            assert!(stands_at(first, at), "{town:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_kind_in_a_town_is_no_word_of_a_street_there_nor_a_lesser_known_namesake() {
+        use crate::record::{PlaceLayer, Prominence, Record, RoadClass, StreetRecord};
+
+        let dir = TempDir::new("autocomplete-mistyped-kind-in-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let towns = ["Kehlen", "Mill", "Ørsta", "Калуга", "Αθήνα", "Hà Nội"];
+        for (east, town) in towns.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            for (kind, languages, middle, parking) in [
+                ("city", 0, [at[0] + 3.0, at[1]], "Elsewhere"),
+                ("village", 9, at, "Here"),
+            ] {
+                let mut id = || ids.next().expect("an id");
+                let mut settled = place(id(), town, kind, middle);
+                settled.prominence = Prominence {
+                    importance: 0,
+                    linked: languages > 0,
+                    languages,
+                };
+                let street = StreetRecord {
+                    other_ways: Default::default(),
+                    language_names: Vec::new(),
+                    road_class: RoadClass::Residential,
+                    alt_names: Vec::new(),
+                    locality: Some(town.to_string()),
+                    name: "Old Parkng Walk".to_string(),
+                    geometry: point_geometry(middle[0], middle[1]),
+                    representative_point: middle,
+                    source: SourceProvenance::osm(ObjectType::Way, id()),
+                };
+                let parked = [middle[0], middle[1] + 0.001];
+                let parked = poi(id(), parking, "amenity:parking", parked);
+                let town = Record::Place(PlaceLayer::Locality, settled.clone());
+                let held = writer.add(&town, None).expect("town");
+                writer.name_area(held, &settled);
+                for record in [Record::Street(street), Record::Poi(parked)] {
+                    writer
+                        .add(&record, within(&[(PlaceLayer::Locality, held)]))
+                        .expect("record");
+                }
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for town in towns {
+            for typed in [format!("parkng {town}"), format!("parkng, {town}")] {
+                let found = suggested(&router, &typed, 5).await;
+                assert_eq!(found[0]["properties"]["name"], "Here", "{typed:?}");
+            }
+            let typed = format!("old parkng walk, {town}");
+            let found = suggested(&router, &typed, 5).await;
+            assert_eq!(found[0]["properties"]["layer"], "street", "{typed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_street_whose_village_only_its_addresses_name_is_no_misread_kind() {
+        use crate::record::{PlaceLayer, Prominence, Record};
+        use crate::search::test_corpus::{address_record, write_located};
+
+        let dir = TempDir::new("autocomplete-street-of-a-village");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let villages = [
+            ("Hasselt", "Zwartewaterland"),
+            ("Mill", "Cuijk"),
+            ("Ørsta", "Volda"),
+            ("Калуга", "Обнинск"),
+            ("Αθήνα", "Πάτρα"),
+            ("Hà Nội", "Huế"),
+        ];
+        let mut ids = 1..;
+        for (east, (village, municipality)) in villages.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let mut id = || ids.next().expect("an id");
+            let mut settle = |name, kind, languages| {
+                let mut settled = place(id(), name, kind, at);
+                settled.prominence = Prominence {
+                    importance: 0,
+                    linked: true,
+                    languages,
+                };
+                writer
+                    .add(&Record::Place(PlaceLayer::Locality, settled), None)
+                    .expect("place")
+            };
+            settle(village, "village", 9);
+            let held = settle(municipality, "admin_level:8", 9);
+            let context = || within(&[(PlaceLayer::Locality, held)]);
+            let parked = poi(id(), "P1", "amenity:parking", [at[0], at[1] + 0.001]);
+            writer
+                .add(&Record::Poi(parked), context())
+                .expect("parking");
+            for number in ["2", "30"] {
+                let node = format!("osm:node:{}", id());
+                let house = address_record(&node, number, "Parklaan", Some(village), None);
+                write_located(&mut writer, house, [at[0] + 0.001, at[1]], context());
+            }
+        }
+        writer.finish().expect("finish");
+        assert!(category_typo("parklaan").is_some());
+        let router = build_router(state_for(&pack, true), None, None);
+        for (village, _) in villages {
+            for typed in [
+                format!("Parklaan {village}"),
+                format!("Parklaan, {village}"),
+                format!("{village} Parklaan"),
+            ] {
+                let found = suggested(&router, &typed, 5).await;
+                let street = &found[0]["properties"]["address"]["street"];
+                assert_eq!(street, "Parklaan", "{typed:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settlement_typed_by_another_of_its_names_leads_longer_names() {
+        let dir = TempDir::new("autocomplete-called-abroad");
+        let (router, scenes) = router_of_scenes(&dir);
+        for Scene {
+            called_abroad, at, ..
+        } in scenes
+        {
+            for limit in [1, 5, 20] {
+                let found = suggested(&router, called_abroad, limit).await;
+                let layer = &found[0]["properties"]["layer"];
+                assert_eq!(layer, "locality", "{called_abroad:?} at {limit}");
+                assert!(stands_at(&found[0], at), "{called_abroad:?} at {limit}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kind_in_a_town_is_read_from_the_largest_place_of_that_name_exact_kind_first() {
+        use crate::record::{PlaceLayer, Record};
+
+        let dir = TempDir::new("autocomplete-kind-in-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let mut add = |record: Record| {
+            writer.add(&record, None).expect("record");
+        };
+        let towns = ["Vlissingen", "Mill", "Ørsta", "Калуга", "Αθήνα", "Hà Nội"];
+        let namesakes = [("hamlet", 3.0), ("admin_level:10", -1.0), ("village", 1.0)];
+        for (east, town) in towns.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let largest = ["town", "admin_level:8", "city"][east % 3];
+            for (place_type, off) in namesakes.into_iter().chain([(largest, 0.0)]) {
+                let middle = [at[0] + off, at[1]];
+                let settled = place(ids.next().expect("an id"), town, place_type, middle);
+                add(Record::Place(PlaceLayer::Locality, settled));
+                let name = if off == 0.0 { "Grand" } else { "Elsewhere" };
+                let hotel = [middle[0] + 0.01, middle[1]];
+                for (name, category, spot) in [
+                    ("Tents", "tourism:camp_site", middle),
+                    (name, "tourism:hotel", hotel),
+                ] {
+                    let id = ids.next().expect("an id");
+                    add(Record::Poi(poi(id, name, category, spot)));
+                }
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for town in towns {
+            for typed in [format!("hotel {town}"), format!("{town} hotel")] {
+                let found = suggested(&router, &typed, 5).await;
+                assert_eq!(found[0]["properties"]["name"], "Grand", "{typed:?}");
+            }
         }
     }
 

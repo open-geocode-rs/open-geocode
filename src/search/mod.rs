@@ -1004,7 +1004,7 @@ fn subject_match(
     })
 }
 
-fn street_name(record: &Summary) -> &str {
+pub(crate) fn street_name(record: &Summary) -> &str {
     if record.layer == Layer::Street.as_str() {
         record.name.as_str()
     } else {
@@ -1878,7 +1878,16 @@ pub fn rank_places(
     let famous = match searcher.completion(&lookup).listed_places(options)? {
         Some(listed) => listed,
         None => match &searcher.famed {
-            Some(famed) => searcher.famed_places(famed, options, !read, &lookup)?,
+            Some(famed) => {
+                let how = if read {
+                    famed::Lookup::InOrder
+                } else if explained(&options.query, &hits, LastWord::MayBeBegun) {
+                    famed::Lookup::AsWritten
+                } else {
+                    famed::Lookup::Forgiving
+                };
+                searcher.famed_places(famed, options, how, &lookup)?
+            }
             None => Vec::new(),
         },
     };
@@ -2219,16 +2228,38 @@ fn mix(
         rest.extend(addresses);
         rest.extend(others);
         if near_first {
-            let (near, far): (Vec<_>, Vec<_>) = rest
-                .into_iter()
-                .partition(|hit| usize::from(hit.signals.focus_band) < BIAS_BANDS);
-            rest = near;
-            rest.extend(far);
+            let is_near = |hit: &TextSearchHit| usize::from(hit.signals.focus_band) < BIAS_BANDS;
+            let whole = tokens.join(" ");
+            let one_is_called_so = mixed.iter().chain(&rest).any(|hit| {
+                is_near(hit)
+                    && name_words(&hit.record.name).is_some_and(|name| {
+                        name == whole
+                            || reach::is_place(&hit.record.layer)
+                                && words_start_as(&name, &tokens, typos)
+                    })
+            });
+            let yields_to_that_name = |hit: &TextSearchHit| {
+                one_is_called_so
+                    && hit.record.layer == Layer::Poi.as_str()
+                    && name_holds_further_in(&hit.record.name, &tokens, typos)
+            };
+            rest.sort_by_cached_key(|hit| match usize::from(hit.signals.focus_band) {
+                ..reach::LOCAL_BANDS if !yields_to_that_name(hit) => Around::Local,
+                ..BIAS_BANDS => Around::Near,
+                _ => Around::Far,
+            });
         }
         mixed.extend(rest);
     }
     mixed.truncate(limit);
     mixed
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Around {
+    Local,
+    Near,
+    Far,
 }
 
 fn unit_of_number(stated: &str, number: &str) -> bool {
@@ -2277,8 +2308,44 @@ pub(crate) fn name_words(name: &str) -> Option<String> {
     search_key(name).map(|key| autocomplete_query_tokens(&key).join(" "))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastWord {
+    Whole,
+    MayBeBegun,
+}
+
+pub(crate) fn explained<'h>(
+    query: &str,
+    hits: impl IntoIterator<Item = &'h TextSearchHit>,
+    last_word: LastWord,
+) -> bool {
+    let typed = autocomplete_tokens(query);
+    typed.len() > 1
+        && hits.into_iter().filter(|hit| !hit.fallback).any(|hit| {
+            let words = label_words(&hit.record);
+            typed.iter().enumerate().all(|(at, typed_word)| {
+                let last = at + 1 == typed.len();
+                words.iter().any(|word| match last_word {
+                    LastWord::Whole if last => typed_word == word,
+                    _ => types_word(typed_word, word, last),
+                })
+            })
+        })
+}
+
 pub(crate) fn name_starts_as(name: &str, words: &[String], typos: bool) -> bool {
     name_words(name).is_some_and(|name| words_start_as(&name, words, typos))
+}
+
+fn name_holds_further_in(name: &str, words: &[String], typos: bool) -> bool {
+    name_words(name).is_some_and(|name| words_held_further_in(&name, words, typos))
+}
+
+fn words_held_further_in(name: &str, words: &[String], typos: bool) -> bool {
+    !words_start_as(name, words, typos)
+        && name
+            .match_indices(' ')
+            .any(|(at, space)| words_start_as(&name[at + space.len()..], words, typos))
 }
 
 fn words_start_as(name: &str, words: &[String], typos: bool) -> bool {
@@ -2541,7 +2608,7 @@ mod rank_window;
 pub mod famed;
 pub mod prefix_lists;
 mod reach;
-pub(crate) use reach::FAME_GROUP;
+pub(crate) use reach::{FAME_GROUP, ReadAs};
 
 use at_least::AtLeast;
 use bounded::{Bounded, Extent};
@@ -2845,6 +2912,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_record_with_every_typed_word_explains_a_text() {
+        for (street, town) in [
+            ("Parklaan", "Groningen"),
+            ("Station Road", "Birmingham"),
+            ("Rue du Moulin", "Lausanne"),
+            ("Storgata", "Tromsø"),
+            ("Садовая улица", "Калуга"),
+            ("Ερμού", "Θεσσαλονίκη"),
+            ("Phố Huế", "Hà Nội"),
+        ] {
+            let summary = Summary {
+                label: format!("{street}, {town}"),
+                name: street.to_string(),
+                ..street_summary()
+            };
+            let hit = TextSearchHit::of_record(1, summary);
+            let marked = TextSearchHit {
+                fallback: true,
+                ..hit.clone()
+            };
+            for text in [
+                format!("{street}, {town}"),
+                format!("{town} {street}"),
+                format!("{street} {}", town.to_lowercase()),
+            ] {
+                assert!(
+                    explained(&text, std::slice::from_ref(&hit), LastWord::MayBeBegun),
+                    "{text}"
+                );
+                assert!(
+                    !explained(&text, std::slice::from_ref(&marked), LastWord::MayBeBegun),
+                    "{text}"
+                );
+                assert!(!explained(&text, &[], LastWord::MayBeBegun), "{text}");
+                assert!(!explained(
+                    &format!("{text} bakery"),
+                    std::slice::from_ref(&hit),
+                    LastWord::MayBeBegun
+                ));
+            }
+            let letters = town.chars().collect::<Vec<_>>();
+            for cut in 1..=letters.len() {
+                let begun = letters[..cut].iter().collect::<String>();
+                let text = format!("{street}, {begun}");
+                assert!(
+                    explained(&text, std::slice::from_ref(&hit), LastWord::MayBeBegun),
+                    "{text}"
+                );
+                assert_eq!(
+                    explained(&text, std::slice::from_ref(&hit), LastWord::Whole),
+                    cut == letters.len() || letters[cut - 1] == ' ' || letters[cut] == ' ',
+                    "{text}"
+                );
+            }
+            for slip in 1..letters.len() - 1 {
+                let mut mistyped = letters.clone();
+                mistyped.remove(slip);
+                if mistyped[..] == letters[..mistyped.len()] || letters[slip] == ' ' {
+                    continue;
+                }
+                let text = format!("{street}, {}", mistyped.iter().collect::<String>());
+                assert!(
+                    !explained(&text, std::slice::from_ref(&hit), LastWord::MayBeBegun),
+                    "{text}"
+                );
+            }
+            if !street.contains(' ') {
+                assert!(
+                    !explained(street, std::slice::from_ref(&hit), LastWord::MayBeBegun),
+                    "{street}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_form_at_the_end_of_a_text_may_still_be_a_word_begun() {
+        for (street, short) in [
+            ("Breed", "br"),
+            ("Station Road", "rd"),
+            ("Parkstraat", "str"),
+            ("Church Street", "st"),
+            ("Kraków", "kr"),
+        ] {
+            let summary = Summary {
+                label: format!("HEMA, {street}"),
+                name: "HEMA".to_string(),
+                ..street_summary()
+            };
+            let hits = [TextSearchHit::of_record(1, summary)];
+            let text = format!("Hema {short}");
+            assert!(!explained(&text, &hits, LastWord::Whole), "{text}");
+            let text = format!("Hema {}", street.to_lowercase());
+            assert!(explained(&text, &hits, LastWord::Whole), "{text}");
+        }
+    }
+
     fn listed_ids(
         pack: &TempDir,
         query: &str,
@@ -3042,7 +3207,12 @@ mod tests {
             bbox: None,
         };
         let found = searcher
-            .famed_places(famed, &options, true, &Request::new(Budget::DEFAULT))
+            .famed_places(
+                famed,
+                &options,
+                famed::Lookup::Forgiving,
+                &Request::new(Budget::DEFAULT),
+            )
             .expect("famed");
         assert!(found.iter().any(|hit| hit.record.id == "osm:node:19"));
         assert_eq!(first_ranked("oslo").as_deref(), Some("osm:node:19"));
@@ -4160,6 +4330,7 @@ impl TextSearcher {
 }
 
 mod place_search;
+pub(crate) use place_search::PoiNames;
 
 impl TextSearcher {
     pub(crate) fn place_point(
@@ -4176,10 +4347,11 @@ impl TextSearcher {
     pub(crate) fn qualified_pois(
         &self,
         options: &TextSearchOptions,
+        named: PoiNames,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         self.place_search(&request.for_a_lookup())
-            .qualified_pois(options)
+            .qualified_pois(options, named)
     }
 
     pub(crate) fn matches_poi_name(
@@ -4215,6 +4387,8 @@ use answer::StreetFit;
 mod pool;
 use answer::Precision;
 use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled};
+
+mod respelling;
 
 mod request;
 pub use request::{Budget, MAX_READS, MAX_SEARCHES, MAX_WALKED, Request};

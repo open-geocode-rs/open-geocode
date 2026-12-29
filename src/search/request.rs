@@ -440,7 +440,14 @@ mod tests {
                         ),
                         ("in the area", searcher.place_in_area(&options, request)),
                         ("short names", searcher.short_named(&options, request)),
-                        ("with a town", searcher.qualified_pois(&options, request)),
+                        (
+                            "with a town",
+                            searcher.qualified_pois(
+                                &options,
+                                crate::search::PoiNames::Whole,
+                                request,
+                            ),
+                        ),
                         ("by name", Ok(named)),
                         ("ranked", ranked),
                     ]
