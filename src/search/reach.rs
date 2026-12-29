@@ -16,7 +16,7 @@ use crate::{
 
 use super::{
     BIAS_BANDS, TextAutocompleteOptions, TextSearchHit, TextSearcher, autocomplete_number,
-    autocomplete_query_tokens, search_key,
+    autocomplete_query_tokens, famed::Lookup, search_key,
 };
 
 mod typed_street;
@@ -46,7 +46,16 @@ pub(super) const TYPO_WIDTH: usize = 6;
 
 const PART_TYPED_WORLDWIDE: u8 = 158;
 
-const WEAK_ROW: usize = 2;
+pub(crate) const WEAK_ROW: usize = 2;
+
+const KNOWN_NATIONWIDE: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownFrom {
+    Near,
+    Everywhere,
+    Afar,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
@@ -206,6 +215,69 @@ impl TextSearcher {
             let summary = self.pack.record_summary(record_id)?;
             RankNames::of(&self.pack, record_id, &summary.name, &summary.layer).map(Arc::new)
         })
+    }
+}
+
+impl TextSearcher {
+    pub(crate) fn settlements_called(
+        &self,
+        options: &TextAutocompleteOptions,
+        limit: usize,
+    ) -> Result<Vec<TextSearchHit>> {
+        let name = search_key(options.query.trim()).unwrap_or_default();
+        settlements_named(self, options, &name, limit)
+    }
+
+    pub(crate) fn famed_settlements(
+        &self,
+        options: &TextAutocompleteOptions,
+        request: &super::Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        let Some(famed) = &self.famed else {
+            return Ok(Vec::new());
+        };
+        let mut found = self.famed_places(famed, options, Lookup::Forgiving, request)?;
+        found.retain(|hit| is_settlement(&hit.record.layer));
+        Ok(found)
+    }
+
+    pub(crate) fn known_from(
+        &self,
+        hit: &TextSearchHit,
+        focus: Option<[f64; 2]>,
+        country: Option<CountryCode>,
+    ) -> Result<Option<KnownFrom>> {
+        let Some(focus) = focus else {
+            return Ok(Some(KnownFrom::Near));
+        };
+        if super::within_bias(hit, focus) {
+            return Ok(Some(KnownFrom::Near));
+        }
+        if hit.record.layer == Layer::Country.as_str() {
+            return Ok(Some(KnownFrom::Everywhere));
+        }
+        let Some(prominence) = self.pack.records().prominence(hit.record_id)? else {
+            return Ok(None);
+        };
+        if prominence.importance == 0 {
+            let known =
+                super::known_abroad(prominence.rank()) && self.is_at_least_a("city", hit)?;
+            return Ok(known.then_some(KnownFrom::Afar));
+        }
+        let distance = hit
+            .record
+            .point
+            .map(|point| haversine_m(focus[0], focus[1], point.lon, point.lat));
+        let at_home = country.is_some() && country_of(&self.pack, hit.record_id)? == country;
+        if reach_tier(prominence.importance, distance, at_home) == Tier::Out {
+            return Ok(None);
+        }
+        let nationwide = at_home && reach_band(prominence.importance) >= KNOWN_NATIONWIDE;
+        Ok(Some(if nationwide {
+            KnownFrom::Everywhere
+        } else {
+            KnownFrom::Afar
+        }))
     }
 }
 

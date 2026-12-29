@@ -7,7 +7,7 @@ use axum::{
 use serde::Serialize;
 
 use crate::{
-    api::{ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection},
+    api::{ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection, Search, SearchType},
     compat::{Args, decode_id, native},
     http::bounds::MAX_SEARCH_LIMIT,
     http::server::AppState,
@@ -1048,17 +1048,9 @@ fn query_items(
             )
         })
         .collect::<Vec<_>>();
-    let typed = search_key(q);
-    let mut chains = Vec::new();
-    for feature in &collection.features {
-        if let Some(brand) = &feature.properties.common.brand
-            && search_key(&brand.name) == typed
-            && !chains.contains(&brand.name)
-        {
-            chains.push(brand.name.clone());
-        }
-    }
-    for name in chains {
+    let is_of_a_chain = |search: &&Search| search.lists == SearchType::Chain;
+    for search in collection.searches.iter().filter(is_of_a_chain) {
+        let name = search.text.clone();
         let length = name.chars().count();
         items.push(Item::query(
             "chainQuery",

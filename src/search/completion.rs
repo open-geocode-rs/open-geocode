@@ -96,7 +96,7 @@ struct Typing {
 }
 
 impl TypedPlaces<'_> {
-    pub fn place(&self, hits: &mut [TextSearchHit]) -> Result<()> {
+    pub fn place(&self, hits: &mut [TextSearchHit], groups: [usize; 2]) -> Result<()> {
         if !self.places()? {
             return Ok(());
         }
@@ -107,7 +107,15 @@ impl TypedPlaces<'_> {
             hit.placement = self.placement(hit)?;
             hit.fallback |= hit.placement.is_outside();
         }
-        hits.sort_by_key(|hit| hit.placement);
+        let mut others = hits;
+        let mut placed = 0;
+        for end in groups {
+            let len = end.saturating_sub(placed).min(others.len());
+            let (group, rest) = std::mem::take(&mut others).split_at_mut(len);
+            group.sort_by_key(|hit| hit.placement);
+            (others, placed) = (rest, placed + len);
+        }
+        others.sort_by_key(|hit| hit.placement);
 
         Ok(())
     }
@@ -843,24 +851,25 @@ impl Autocomplete<'_> {
         let Some(text) = search_key(options.query.trim()) else {
             return Ok(Vec::new());
         };
-        if text.contains(' ')
-            || typed_width(&text) >= MIN_AUTOCOMPLETE_QUERY_CHARS
-            || text.chars().count() < 2
-        {
+        if typed_width(&text) >= MIN_AUTOCOMPLETE_QUERY_CHARS || text.chars().count() < 2 {
             return Ok(Vec::new());
         }
         let filters = Filters::of(options);
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
-            Occur::Must,
-            exact_term(self.documents.queries.fields.place_name_text, &text),
-        )];
+        let words = text.split(' ').collect::<Vec<_>>();
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = words
+            .iter()
+            .map(|word| {
+                let field = self.documents.queries.fields.place_name_text;
+                (Occur::Must, exact_term(field, word))
+            })
+            .collect();
         clauses.extend(self.documents.queries.scope_clauses(&filters));
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         let ranking = Ranking {
             query_words: QueryWords::new(&options.query),
             focus: options.focus,
             fame_first: true,
-            typed_words: 1,
+            typed_words: u8::try_from(words.len()).unwrap_or(u8::MAX),
             ..Ranking::default()
         };
         let mut hits = self.documents.ranked_hits(
@@ -868,7 +877,12 @@ impl Autocomplete<'_> {
             &ranking,
             FAME_WINDOW,
             self.request,
-            &mut |hit| Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer)),
+            &mut |hit| {
+                Ok(filters.admit(hit)
+                    && reach::is_famed(&hit.record.layer)
+                    && names_of(self.documents.pack, hit.record_id, &hit.record.name)?
+                        .contains(&text))
+            },
         )?;
         for record_id in self.documents.queries.area_rows(&text)? {
             if !hits.iter().any(|hit| hit.record_id == record_id) {
@@ -876,16 +890,14 @@ impl Autocomplete<'_> {
                     record_id,
                     self.documents.pack.record_summary(record_id)?,
                 );
-                if in_scope(self.documents.pack, options, &hit)? {
+                let names = names_of(self.documents.pack, record_id, &hit.record.name)?;
+                if names.contains(&text) && in_scope(self.documents.pack, options, &hit)? {
                     hits.push(hit);
                 }
             }
         }
         let mut found = Vec::new();
         for mut hit in hits {
-            if !names_of(self.documents.pack, hit.record_id, &hit.record.name)?.contains(&text) {
-                continue;
-            }
             let fame = importance(self.documents.pack, hit.record_id)?;
             hit.highlights = Vec::new();
             let (_, lon, lat) = self.documents.pack.records().point(hit.record_id)?;
@@ -1024,10 +1036,19 @@ impl Autocomplete<'_> {
             }
             let mut hits = Self::with_streets(houses, streets);
             hits.truncate(limit);
-            return Ok(hits);
+            if !(hits.is_empty() && self.documents.queries.places) {
+                return Ok(hits);
+            }
         }
-        let as_typed =
+        let mut as_typed =
             self.autocomplete_reading(options, completion, None, &tokens, true, &filters)?;
+        if as_typed.is_empty() && self.documents.queries.places {
+            let words = autocomplete_query_tokens(text);
+            if words != tokens {
+                as_typed =
+                    self.autocomplete_reading(options, completion, None, &words, true, &filters)?;
+            }
+        }
         let numbers = (1..tokens.len()).filter(|&at| is_address_number_token(&tokens[at]));
         for at in numbers {
             let number = &tokens[at];
@@ -1407,6 +1428,15 @@ impl TextSearcher {
         countries: &[String],
         request: &Request,
     ) -> Result<TypedPlaces<'_>> {
+        self.typed_places_within(query, countries, &request.for_a_lookup())
+    }
+
+    pub(crate) fn typed_places_within(
+        &self,
+        query: &str,
+        countries: &[String],
+        request: &Request,
+    ) -> Result<TypedPlaces<'_>> {
         let text = clean_query(query.trim());
         let mut typed = TypedPlaces {
             searcher: self,
@@ -1419,18 +1449,12 @@ impl TextSearcher {
             places_typed: Vec::new(),
             readings: Vec::new(),
             names: AreaNames::default(),
-            request: request.for_a_lookup(),
+            request: request.clone(),
         };
         if typed.text.split_whitespace().nth(1).is_none() {
             return Ok(typed);
         }
-        let mut parsed = readings(
-            &self.queries(),
-            &typed.text,
-            &[],
-            Parses::All,
-            &typed.request,
-        )?;
+        let mut parsed = readings(&self.queries(), &typed.text, &[], Parses::All, request)?;
         typed.first = parsed.plans.first().map(|plan| Reading {
             text: plan.text(),
             plan: plan.clone(),
@@ -2090,7 +2114,7 @@ mod tests {
                     .autocomplete(&options, &typed)
                     .expect("suggestions"),
             );
-            typed.place(&mut hits).expect("place");
+            typed.place(&mut hits, [0, 0]).expect("place");
             assert_eq!(hits[0].record.name, "4321AB");
             assert!(!hits[0].fallback);
         }
@@ -2157,7 +2181,7 @@ mod tests {
                 .typed_places(query, &[], &request)
                 .expect("typed places");
             let mut hits = vec![hit(grand), hit(field)];
-            typed.place(&mut hits).expect("place");
+            typed.place(&mut hits, [0, 0]).expect("place");
             hits.into_iter()
                 .map(|hit| (hit.record.id, hit.fallback))
                 .collect::<Vec<_>>()

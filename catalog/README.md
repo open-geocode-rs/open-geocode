@@ -1,13 +1,13 @@
 # Region catalog
 
 `regions.json` lists the regions `og` can download and build.
-`places.json` lists the map presets whose named objects are places, and `categories.json` the words that name each of them.
+`places.json` lists the map presets whose named objects are places and which of them need no name, and `categories.json` the words that name each of them.
 All three are generated from pinned upstream snapshots and never edited by hand.
 
 ```sh
 python -I catalog/catalog.py generate                                  # rebuild the generated files offline
 python -I catalog/catalog.py check                                     # CI: fails if anything is stale or unresolved
-python -I catalog/catalog.py update geofabrik|openaddresses|overture|id-tagging-schema|id-tagging-schema-words|organicmaps|all  # refresh a pin
+python -I catalog/catalog.py update geofabrik|openaddresses|overture|id-tagging-schema|id-tagging-schema-words|organicmaps|cldr|wikidata|all  # refresh a pin
 python -I catalog/catalog.py moved                                     # lists Geofabrik links that moved since the pin
 ```
 
@@ -30,4 +30,23 @@ After an update, resolve what it reports there, run `generate`, and commit the s
 - iD tagging schema (ISC), pinned to the version of `upstream/id-tagging-schema.json`.
   Preset names, aliases and terms in every translated language, and the tags, fields and translated names that put presets in groups.
 - Organic Maps `data/categories.txt` (Apache-2.0), pinned by commit.
-  Only its `@group` blocks and the types that name them, with each synonym's minimum prefix length.
+  Its `@group` blocks and the types that name them, with each synonym's minimum prefix length, and the words of each type.
+  A further word of the iD schema counts only where it is given to one kind of place and holds a name of it, as `public toilet` does.
+  `[sought.never]` in `curation.toml` lists the words of both that people type for something else.
+- Organic Maps `data/strings/strings.txt` and `data/strings/types_strings.txt` (Apache-2.0), from the same commit.
+  What the app writes for near me, opening hours, phone, address and website, in each language it is translated into.
+- Unicode CLDR list patterns (Unicode-3.0), pinned by version.
+  The word that joins two things in each language, which people type for the sign & in a name.
+- `sought.tsv`: phrases people search maps with, for a kind of place or for something it sells, as `word`, `language`, `country`, `steps` and `searches`.
+  A phrase is listed only when at least three searches of POISS, a dataset made from a map service's logs, hold it and at least a fifth of their answers are of the kinds it names.
+  `searches` says how many hold it. `experiments/meaning/attested.py` on the branch `experiment/fasttext` makes the file.
+  Every place of one step answers before the next: `cuisine=ramen > cuisine=japanese`.
+  The kinds of a step answer equally well: `shop/bakery|shop/pastry`.
+  A kind is a preset, or one tag that a place has whatever else it is.
+  `country` is set only where a word means something else than wherever its language is spoken: `chips` in GB.
+  List a kind only when it usually has the thing, as every place of it will answer.
+  A chain is a name and not a kind, so it does not belong here.
+- `asides.tsv`: phrases people type beside what they look for, as `phrase`, `language`, `says` and `searches`.
+  `how` says how the place should be (cheap, open now), `here` that it is near the person, and `about` that something is asked about a place (reviews, opening hours).
+  A phrase is listed only when at least three searches of POISS begin or end with it, and is `about` when two in five of those name one place.
+  `experiments/meaning/asides.py` on the same branch makes the file.

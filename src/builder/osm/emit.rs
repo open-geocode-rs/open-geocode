@@ -88,7 +88,7 @@ pub(crate) fn assemble(
             refs.get_or_init(|| way.refs().collect::<Vec<_>>())
                 .as_slice()
         };
-        let tags = if may_matter(way.tags().map(|(key, _)| key)) {
+        let tags = if may_matter(way.tags()) {
             collect_clean_tags(way.tags())
         } else {
             BTreeMap::new()

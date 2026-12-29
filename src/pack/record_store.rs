@@ -70,6 +70,7 @@ use crate::geo::Extent;
 use crate::geo::point_geometry;
 use crate::licences::OSM_DATASET;
 use crate::{
+    categories::Kind,
     container::{self, Container},
     country::CountryCode,
     extsort::{Delta, ExternalSorter, Scratch, ScratchFile, Spill, Spool},
@@ -133,7 +134,7 @@ const TAG_LINE: u8 = 0x20;
 const TAG_SOURCE_SHIFT: u8 = 6;
 const POI_EXTENT: u8 = 1 << 4;
 const POI_ACCESS: u8 = 1 << 5;
-const POI_CUISINE: u8 = 1 << 6;
+const POI_TAGS: u8 = 1 << 6;
 const POI_FAX: u8 = 1 << 7;
 const ADDRESS_DETAILS: u8 = 1 << 7;
 const DETAIL_ACCESS: u8 = 1;
@@ -193,7 +194,7 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_hours: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub cuisine: Vec<String>,
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -927,9 +928,9 @@ impl Writer {
                     out[details_at] |= POI_ACCESS;
                     self.put_access(out, point, record.access())?;
                 }
-                if !record.cuisine().is_empty() {
-                    out[details_at] |= POI_CUISINE;
-                    self.put_strings(out, record.cuisine())?;
+                if !record.tags().is_empty() {
+                    out[details_at] |= POI_TAGS;
+                    self.put_strings(out, record.tags())?;
                 }
                 if let Some(fax) = contact.and_then(|contact| contact.fax.as_deref()) {
                     out[details_at] |= POI_FAX;
@@ -1750,7 +1751,7 @@ impl Reader {
         let mut brand = None;
         let mut contact = None;
         let mut opening_hours = None;
-        let mut cuisine = Vec::new();
+        let mut tags = Vec::new();
         let mut extent = None;
         let mut access = Vec::new();
         let mut building = None;
@@ -1779,7 +1780,7 @@ impl Reader {
                 brand.clone_from(&poi.brand);
                 if let Some(details) = poi.details {
                     (contact, opening_hours) = (details.contact, details.opening_hours);
-                    cuisine = details.cuisine;
+                    tags = details.tags;
                     extent = details.extent;
                     access = details.access;
                 }
@@ -1862,7 +1863,7 @@ impl Reader {
             brand,
             contact,
             opening_hours,
-            cuisine,
+            tags,
             bbox: extent.map(bbox),
             timezone: None,
             street_postcode,
@@ -1915,15 +1916,29 @@ impl Reader {
         }
     }
 
-    pub fn poi_category_is(&self, id: RowIndex, accept: impl Fn(&str) -> bool) -> Result<bool> {
+    pub fn poi_is_named(&self, id: RowIndex) -> Result<bool> {
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
+        Ok(header.layer == Layer::Poi && !self.string_field(&mut fields)?.is_empty())
+    }
+
+    pub fn poi_is_of(&self, id: RowIndex, kinds: &[Kind]) -> Result<bool> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
         if header.layer != Layer::Poi {
             return Ok(false);
         }
-        fields.skip_ref()?;
-        Ok(accept(&self.string_field(&mut fields)?))
+        let mut stated = fields.clone();
+        stated.skip_ref()?;
+        let category = self.string_field(&mut stated)?;
+        if kinds.iter().any(|kind| kind.is_of(&category, &[])) {
+            return Ok(true);
+        }
+        let details = self.poi_fields(&header, &mut fields)?.details;
+        let tags = details.map(|details| details.tags).unwrap_or_default();
+        Ok(kinds.iter().any(|kind| kind.is_of(&category, &tags)))
     }
 
     pub fn place_type(&self, id: RowIndex) -> Result<Option<String>> {
@@ -2522,7 +2537,7 @@ impl Reader {
         } else {
             Vec::new()
         };
-        let cuisine = if flags & POI_CUISINE != 0 {
+        let tags = if flags & POI_TAGS != 0 {
             self.string_list(fields)?
         } else {
             Vec::new()
@@ -2553,7 +2568,7 @@ impl Reader {
                 opening_hours,
                 extent,
                 access,
-                cuisine,
+                tags,
             }
             .kept(),
             address,
@@ -3627,7 +3642,7 @@ mod tests {
                     contact: None,
                     opening_hours: text("24/7"),
                     extent: Some(hall),
-                    cuisine: Vec::new(),
+                    tags: Vec::new(),
                 }
                 .kept(),
             ),
@@ -3812,7 +3827,7 @@ mod tests {
                         430_001_250,
                     ])),
                     access: vec![entrance(-790_002_000, 430_000_000, "staircase")],
-                    cuisine: vec!["pizza".into(), "italian".into()],
+                    tags: vec!["cuisine=pizza".into(), "cuisine=italian".into()],
                 }
                 .kept(),
             ),

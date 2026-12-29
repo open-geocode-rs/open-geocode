@@ -835,7 +835,7 @@ fn lower_bound_m(bbox: &BoundingBox, lon: f64, lat: f64) -> f64 {
     EARTH_RADIUS_M * x.hypot(y) * LOWER_BOUND_SLACK
 }
 
-struct Closest {
+pub(crate) struct Closest {
     limit: usize,
     distances: BinaryHeap<OrderedDistance>,
 }
@@ -858,14 +858,14 @@ impl Ord for OrderedDistance {
 }
 
 impl Closest {
-    fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Self {
             limit,
             distances: BinaryHeap::new(),
         }
     }
 
-    fn add(&mut self, distance_m: f64) {
+    pub(crate) fn add(&mut self, distance_m: f64) {
         if self.limit == 0 {
             return;
         }
@@ -875,7 +875,7 @@ impl Closest {
         }
     }
 
-    fn settled(&self, bound: f64) -> bool {
+    pub(crate) fn settled(&self, bound: f64) -> bool {
         self.distances.len() >= self.limit
             && self.limit > 0
             && self
@@ -1080,24 +1080,6 @@ impl Reader {
                 Ok(false)
             }
         })?;
-        Ok(closest_candidates(candidates, limit))
-    }
-
-    pub fn poi_candidates(
-        &self,
-        lon: f64,
-        lat: f64,
-        radius_m: f64,
-        limit: usize,
-    ) -> Result<Vec<PointCandidate>> {
-        let candidates =
-            self.block_points(
-                lon,
-                lat,
-                radius_m,
-                limit,
-                |_, layer| Ok(layer == Layer::Poi),
-            )?;
         Ok(closest_candidates(candidates, limit))
     }
 
@@ -1680,7 +1662,7 @@ mod tests {
         let pharmacy = |record_id, _, _| {
             reader
                 .records
-                .poi_category_is(record_id, |category| category == "amenity:pharmacy")
+                .poi_is_of(record_id, &["amenity pharmacy".into()])
         };
 
         let found = reader

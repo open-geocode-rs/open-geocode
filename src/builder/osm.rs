@@ -686,6 +686,7 @@ struct Contexts {
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, crate::pack::LanguageNames>,
     settlement_names: HashMap<RowIndex, crate::pack::LanguageNames>,
+    town_ranks: Vec<(RowIndex, u8)>,
     extents: Vec<(RowIndex, Extent)>,
     region_groups: HashMap<RowIndex, Vec<RowIndex>>,
 }
@@ -747,6 +748,7 @@ impl Contexts {
         let default_languages = boundaries.default_languages(&boundary_ids);
         let language_names = boundaries.language_names(&boundary_ids);
         let settlement_names = boundaries.settlement_names(&boundary_ids);
+        let town_ranks = boundaries.town_ranks(&boundary_ids);
         let extents = boundaries.extents(&boundary_ids);
         let area_names = boundaries.context_names(&boundary_ids, &country_ids);
         let area_tags = boundaries.area_tags(&boundary_ids);
@@ -913,6 +915,7 @@ impl Contexts {
             default_languages,
             language_names,
             settlement_names,
+            town_ranks,
             extents,
             region_groups,
         })
@@ -2266,6 +2269,7 @@ impl<'a> Run<'a> {
             default_languages,
             language_names,
             settlement_names,
+            town_ranks,
             extents,
             region_groups,
             ..
@@ -2298,6 +2302,7 @@ impl<'a> Run<'a> {
         writer.set_default_languages(default_languages);
         writer.set_language_names(language_names);
         writer.set_settlement_names(settlement_names);
+        writer.set_town_ranks(town_ranks);
         writer.set_extents(extents);
         writer.set_region_groups(region_groups);
         let mut sample = Sampler::default();
@@ -6400,6 +6405,13 @@ mod tests {
                     -79.8,
                     &[("name", "Tim Hortons"), ("amenity", "fast_food")],
                 ),
+                node(2010, 43.6605, -79.3605, &[("amenity", "toilets")]),
+                node(
+                    2011,
+                    43.6606,
+                    -79.3606,
+                    &[("amenity", "toilets"), ("access", "customers")],
+                ),
             ],
         );
         blocks[3].push(way(
@@ -6419,9 +6431,9 @@ mod tests {
         let report = &TWO_COUNTRIES.report;
         let reader = Reader::open(TWO_COUNTRIES.pack()).expect("reader");
         assert_eq!(report.accepted.pois_with_address, 1);
-        assert_eq!(report.accepted.poi_nodes, 3);
+        assert_eq!(report.accepted.poi_nodes, 4);
         assert_eq!(report.accepted.poi_way_centroids, 1);
-        assert_eq!(report.accepted.poi_categories.get("amenity"), Some(&2));
+        assert_eq!(report.accepted.poi_categories.get("amenity"), Some(&3));
         assert_eq!(report.geometry_resolution.poi_way_stubs, 1);
 
         let summaries = (0..reader.manifest().record_count)
@@ -6439,6 +6451,7 @@ mod tests {
                 "osm:node:2001",
                 "osm:node:2002",
                 "osm:node:2009",
+                "osm:node:2010",
                 "osm:way:700"
             ]
         );
@@ -7048,13 +7061,13 @@ mod tests {
             ("spatial/*", 4),
             ("streets/*", 2),
             ("subdivision_codes", 1),
-            ("text/*", 17),
+            ("text/*", 18),
             ("text_context/*", 1),
         ]
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (15, expected.to_vec())
+            (16, expected.to_vec())
         );
     }
 
@@ -9316,6 +9329,38 @@ mod tests {
             tiers(&pack, farm),
             named(&[(PlaceLayer::Locality, "Ashby")])
         );
+    }
+
+    #[test]
+    fn an_area_keeps_the_size_of_its_settlement_and_not_of_its_admin_level() {
+        let mut map = Map::new();
+        for (east, level, name, item, size) in [
+            (0.0, "8", "Bar", "Q1", Some("village")),
+            (1.0, "8", "Sandwich", "Q2", Some("town")),
+            (2.0, "8", "Tours", "Q3", Some("city")),
+            (3.0, "8", "Golf", "Q4", None),
+        ] {
+            let [boundary, level, name] = admin(level, name);
+            let item = ("wikidata", item);
+            let bounds = [51.0, east, 51.5, east + 0.5];
+            map.area(bounds, &[boundary, level, name, item]);
+            if let Some(size) = size {
+                map.point(51.2, east + 0.2, &[("place", size), name, item]);
+            }
+        }
+        let (_dir, pack) = map.build("town-sizes");
+        let size = |name: &str| {
+            let areas = pack.records_json_by_layer("locality", 0).expect("areas");
+            let area = areas.iter().find(|area| area["name"] == name);
+            let id = area.expect(name)["id"].as_str().expect("an id");
+            let row = pack.find_by_source_id(id).expect("lookup").expect("a row");
+            pack.town_rank(row)
+        };
+        let rank = crate::record::place_rank;
+        assert_eq!(size("Bar"), rank("village"));
+        assert_eq!(size("Sandwich"), rank("town"));
+        assert_eq!(size("Tours"), rank("city"));
+        assert_eq!(size("Golf"), None);
     }
 
     fn city_district(map: &mut Map) {

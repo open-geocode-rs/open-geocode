@@ -1,0 +1,2943 @@
+word	language	country	steps	searches
+abarrotes	es		shop/convenience|shop/supermarket	10
+abarrotes	es	MX	shop/convenience|shop/supermarket	10
+abbaye	fr		amenity/monastery|amenity/place_of_worship/christian	3
+abbigliamento	it		shop/clothes	47
+abbigliamento sportivo	it		shop/sports	3
+abiti	it		shop/clothes	4
+abogado	es		office/lawyer	17
+abogados	es		office/lawyer	13
+academia	pt		leisure/fitness_centre	75
+academia de baile	es		amenity/dancing_school|leisure/dance	6
+academia de musculação	pt		leisure/fitness_centre	6
+academy	en		amenity/school	7
+acai	en		cuisine=acai > cuisine=brazilian > amenity/fast_food/juice|amenity/ice_cream	13
+acai bowl	en		cuisine=acai > cuisine=brazilian > amenity/fast_food/juice|amenity/ice_cream	9
+acarajé	pt	BR	cuisine=brazilian	5
+accountant	en		office/accountant|office/tax_advisor	15
+accountants	en		office/accountant|office/tax_advisor	7
+acuario	es		tourism/aquarium	12
+advocatenkantoor	nl		office/lawyer	3
+advogado	pt		office/lawyer	11
+advogados	pt		office/lawyer	4
+aeroporto	it		aeroway/aerodrome	17
+aeroporto	pt		aeroway/aerodrome	52
+aeropuerto	es		aeroway/aerodrome	75
+afghan	en		cuisine=afghan	16
+afhalen	nl		amenity/fast_food|amenity/restaurant	3
+african	en		cuisine=african	32
+african food	en		cuisine=african	6
+afternoon tea	en		cuisine=tea > amenity/cafe/teahouse	22
+agence immobilière	fr		office/estate_agent	66
+agencia de autos	es	MX	shop/car/second_hand > shop/car	3
+agenzia immobiliare	it		office/estate_agent	20
+aguas termales	es		amenity/public_bath|natural/spring	10
+agência dos correios	pt	BR	amenity/post_office	8
+aire de jeux	fr		leisure/playground	7
+airport	en		aeroway/aerodrome	188
+airsoft	en		leisure/pitch/paintball	31
+alberca	es	MX	leisure/sports_centre/swimming|leisure/swimming_pool	6
+alberghi	it		tourism/hotel	7
+albergo	it		tourism/hotel	27
+albergue	es		tourism/hostel	22
+alcohol	en		shop/alcohol	94
+alfombras	es		shop/carpet	5
+alimentari	it		shop/convenience|shop/supermarket	27
+alimentation	fr		shop/convenience|shop/supermarket	20
+alitas de pollo	es		cuisine=wings > cuisine=chicken	13
+all you can eat	en		cuisine=buffet	157
+almoço	pt		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	22
+almoço	pt	PT	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	22
+almoço executivo	pt		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+almuerzo	es		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+almuerzo	es	CL	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+almuerzo	es	PE	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+alojamiento	es		tourism/hotel|tourism/guest_house|tourism/hostel|tourism/apartment	34
+alquiler de autos	es		amenity/car_rental	3
+alquiler de bicicletas	es		amenity/bicycle_rental	5
+alquiler de coches	es		amenity/car_rental	7
+alquiler de vacaciones	es		tourism/hotel|tourism/apartment	6
+aluguel de carros	pt		amenity/car_rental	12
+american	en		cuisine=american	49
+amusement park	en		tourism/theme_park	20
+analisi del sangue	it		healthcare/laboratory	3
+angelgeschäft	de		shop/fishing	5
+animal hospital	en		amenity/veterinary	3
+animal rescue	en		amenity/animal_shelter	5
+antique furniture	en		shop/antiques > shop/second_hand	7
+antique store	en		shop/antiques > shop/second_hand	4
+antojitos	es		cuisine=mexican	4
+anwalt	de		office/lawyer	21
+anzug	de		shop/clothes/suits	3
+aparcamiento	es		amenity/parking	58
+apartment for rent	en		office/estate_agent	3
+aperitivi	it		cuisine=cocktail > amenity/bar	3
+aperitivo	it		cuisine=cocktail > amenity/bar	33
+apotheek	nl		amenity/pharmacy	9
+apotheek	nl	SR	amenity/pharmacy	9
+apotheke	de		amenity/pharmacy	93
+apparecchi acustici	it		shop/hearing_aids	3
+apparel	en		shop/clothes	123
+appliance repair	en		shop/repair|shop/appliance	4
+appliances	en		shop/appliance	31
+aquarium	en		tourism/aquarium	51
+aquarium	fr		tourism/aquarium	3
+aquário	pt		tourism/aquarium	9
+arancini	it		cuisine=sicilian > cuisine=italian	4
+arcade	en		leisure/amusement_arcade	113
+arcade games	en		leisure/amusement_arcade	11
+arcades	en		leisure/amusement_arcade > leisure/bowling_alley	9
+archery range	en		leisure/sports_centre/shooting	9
+area sosta camper	it		tourism/caravan_site|tourism/camp_site	4
+arepas	es		cuisine=venezuelan > cuisine=colombian	10
+argentinian	en		cuisine=argentinian > shop/supermarket	4
+armarinho	pt		shop/craft	9
+armenian	en		cuisine=armenian	3
+arrachera	es	MX	cuisine=steak_house > amenity/restaurant/steakhouse	3
+arrampicata	it		leisure/sports_centre/climbing	14
+arredamento	it		shop/furniture	14
+arreglo de zapatos	es		craft/shoemaker|shop/shoe_repair	6
+art gallery	en		tourism/gallery|tourism/museum	26
+art museum	en		tourism/museum|tourism/gallery	3
+art supplies	en		shop/craft	13
+articles de pêche	fr		shop/fishing	4
+articoli da pesca	it		shop/fishing	4
+articoli sportivi	it		shop/sports	10
+artigos de pesca	pt		shop/fishing	3
+artigos de pesca	pt	PT	shop/fishing	3
+artigos esportivos	pt		shop/sports	10
+artigos para festa	pt		shop/party	7
+arts and crafts	en		shop/craft|shop/art	30
+artículos de pesca	es		shop/fishing	5
+artículos de pesca	es	AR	shop/fishing	5
+artículos deportivos	es		shop/sports	6
+artículos para el hogar	es		shop/variety_store|shop/houseware	3
+artículos para fiestas	es		shop/party	5
+arzt	de		amenity/doctors/general > amenity/doctors	67
+asador	es		cuisine=steak_house > amenity/restaurant/steakhouse|amenity/restaurant/barbecue	17
+asian	en		cuisine=asian > shop/supermarket	349
+asian grocery	en		shop/supermarket > cuisine=asian	94
+asilo nido	it		amenity/childcare|amenity/kindergarten	12
+asiática	es		cuisine=asian > shop/supermarket	17
+asporto	it		amenity/fast_food|amenity/restaurant	5
+assicurazione	it		office/insurance	5
+assurance	fr		office/insurance	4
+atm	en		amenity/atm|amenity/bank	14
+attorney	en		office/lawyer	33
+attrazioni	it		tourism/attraction|tourism/museum|tourism/viewpoint	20
+auberge de jeunesse	fr		tourism/hostel	4
+auberge ferme	fr		amenity/restaurant > tourism/guest_house	6
+augenarzt	de		amenity/doctors/ophthalmology	41
+aulas de inglês	pt		amenity/language_school > amenity/school	4
+aulas de natação	pt		leisure/swimming_pool|leisure/sports_centre/swimming	38
+ausstellung	de		tourism/gallery|amenity/exhibition_centre	4
+auto body shop	en		shop/car_repair	9
+auto detailing	en		amenity/car_wash	5
+auto escola	pt		amenity/driving_school	16
+auto huren	nl		amenity/car_rental > shop/travel_agency	6
+auto onderdelen	nl		shop/car_parts	4
+auto parts	en		shop/car_parts	13
+auto repair	en		shop/car_repair	164
+auto école	fr		amenity/driving_school	17
+auto-école	fr		amenity/driving_school	17
+autoescola	pt		amenity/driving_school	4
+autoescuela	es		amenity/driving_school	6
+autoglas	de		shop/car_repair	28
+autohaus	de		shop/car/second_hand > shop/car	4
+autohändler	de		shop/car/second_hand > shop/car	26
+autolavado	es		amenity/car_wash	6
+autolavado	es	MX	amenity/car_wash	6
+autolavaggio	it		amenity/car_wash	7
+automotive parts	en		shop/car_parts	13
+autonoleggio	it		amenity/car_rental	13
+autopeças	pt		shop/car_parts	3
+autos usados	es		shop/car/second_hand > shop/car	3
+autos usados	es	MX	shop/car/second_hand > shop/car	3
+autoscuola	it		amenity/driving_school	8
+autoteile	de		shop/car_parts	9
+autovermietung	de		amenity/car_rental	8
+autowerkstatt	de		shop/car_repair	71
+autowäsche	de		amenity/car_wash	13
+avocat	fr		office/lawyer	14
+avvocato	it		office/lawyer	7
+azienda agricola	it		shop/farm	3
+açaí	pt		cuisine=acai > cuisine=brazilian > amenity/fast_food/juice|amenity/ice_cream	22
+açougue	pt		shop/butcher	27
+aéroport	fr		aeroway/aerodrome	17
+b&b	en		tourism/guest_house	22
+badesee	de		leisure/swimming_area|natural/beach|natural/water/lake	18
+bagel	en		cuisine=bagel > cuisine=jewish > cuisine=american	22
+bagel shop	en		cuisine=bagel > cuisine=jewish > cuisine=american	90
+bagels	en		cuisine=bagel > cuisine=jewish > cuisine=american	10
+bags	en		shop/bag	6
+baguette	fr		cuisine=bread > shop/bakery	5
+bahnhof	de		public_transport/station_train > railway/station	19
+baignade	fr		leisure/swimming_area|natural/beach|leisure/sports_centre/swimming	4
+bakery	en		shop/bakery	599
+bakkerij	nl		shop/bakery	6
+baklava	en		cuisine=baklava > cuisine=turkish > cuisine=greek > cuisine=lebanese > cuisine=syrian > cuisine=azerbaijani > cuisine=armenian > cuisine=bosnian > shop/pastry|shop/bakery	9
+balada	pt		amenity/nightclub	13
+ballet	en		amenity/dancing_school|leisure/dance	13
+balloons	en		shop/party	7
+balneario	es		amenity/public_bath	3
+banca	it		amenity/bank	9
+bancomat	it		amenity/atm|amenity/bank	14
+banh mi	en		cuisine=vietnamese > cuisine=sandwich	13
+bank	de		amenity/bank	15
+banking institution	en		amenity/bank	12
+banking institutions	en		amenity/bank	15
+bankomat	de		amenity/atm|amenity/bank	6
+banque	fr		amenity/bank	28
+bar	de		amenity/bar	36
+bar	en		amenity/bar	616
+bar	es		amenity/bar	67
+bar	fr		amenity/bar	123
+bar	pt		amenity/bar	65
+bar and grill	en		cuisine=bar_and_grill	4
+bar caffè	it		cuisine=coffee_shop > amenity/cafe	29
+bar à bière	fr		cuisine=beer > amenity/pub|amenity/bar	6
+barbacoa	es		cuisine=barbecue	25
+barbearia	pt		shop/hairdresser/barber	54
+barbecue	en		cuisine=barbecue	173
+barbecue coréen	fr		cuisine=korean > cuisine=barbecue	10
+barber	en		shop/hairdresser/barber	431
+barbers	en		shop/hairdresser/barber	35
+barbershop	en		shop/hairdresser/barber	198
+barbería	es		shop/hairdresser/barber	22
+barbier	fr		shop/hairdresser/barber	3
+barbiere	it		shop/hairdresser/barber	25
+basilica	en		amenity/place_of_worship/christian	3
+basque	en		cuisine=basque	6
+batteries	en		shop/electronics|shop/supermarket	9
+baumarkt	de		shop/hardware|shop/doityourself	99
+bazar	pt		shop/clothes/second_hand|shop/charity	3
+bbq	en		cuisine=barbecue	49
+beach	en		natural/beach	137
+beads	en		shop/craft|shop/art	4
+beauty salon	en		shop/beauty|shop/hairdresser	19
+beaux arts	fr		shop/craft	3
+bebidas	pt		shop/alcohol	9
+bed and breakfast	en		tourism/guest_house	17
+beds	en		shop/bed	3
+beef	en		shop/butcher	39
+beer	en		cuisine=beer > amenity/pub|amenity/bar	128
+beer store	en	CA	shop/alcohol	3
+bekleidung	de		shop/clothes	5
+berufsbekleidung	de		shop/clothes/workwear	3
+berufsschule	de		amenity/school	9
+bestattungsinstitut	de		shop/funeral_directors	4
+bezienswaardigheden	nl		tourism/attraction|tourism/museum|tourism/viewpoint	11
+bibimbap	en		cuisine=korean	6
+biblioteca	es		amenity/library	7
+biblioteca	it		amenity/library	14
+bibliotheek	nl		amenity/library	9
+bibliothek	de		amenity/library	39
+bibliothèque	fr		amenity/library	109
+bicicletaria	pt		shop/bicycle|amenity/bicycle_repair_station	4
+bicycle hire	en		amenity/bicycle_rental	7
+bicycle repair	en		shop/bicycle|amenity/bicycle_repair_station	30
+bicycle repair service	en		shop/bicycle	5
+bicycle shop	en		shop/bicycle|amenity/bicycle_repair_station	130
+bier	de		cuisine=beer > amenity/pub|amenity/bar	12
+bier	de	AT	cuisine=beer > amenity/pub|amenity/bar	12
+biergarten	de		cuisine=german > cuisine=beer > amenity/biergarten	51
+biergärten	de		cuisine=german > cuisine=beer > amenity/biergarten	51
+bijouterie	fr		shop/jewelry	45
+bijoux	fr		shop/jewelry	3
+bike rental	en		amenity/bicycle_rental	7
+bike repair	en		shop/bicycle|amenity/bicycle_repair_station	12
+bike shop	en		shop/bicycle|amenity/bicycle_repair_station	37
+bilderrahmen	de		shop/frame > shop/art	4
+biliardo	it		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	6
+billar	es		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	39
+billard	de		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	12
+billiards	en		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	14
+bio	de		shop/supermarket/organic|shop/health_food	7
+biologische winkel	nl		shop/supermarket/organic|shop/health_food	4
+bioscoop	nl		amenity/cinema	8
+birra	it		cuisine=beer > amenity/pub|amenity/bar	10
+birra artigianale	it		cuisine=beer > amenity/pub/microbrewery|amenity/bar	4
+birreria	it		cuisine=beer > amenity/pub|amenity/bar	11
+birria tacos	en		cuisine=mexican > cuisine=tacos	3
+birthday cake	en		cuisine=cake > shop/bakery|shop/pastry	4
+birthday cake	en	IN	cuisine=cake > shop/bakery|shop/pastry	4
+biryani	en		cuisine=biryani > cuisine=indian > cuisine=pakistani > cuisine=bangladeshi	15
+biscuits	en	GB	cuisine=cookie > shop/supermarket	7
+bistecca	it		cuisine=steak_house > amenity/restaurant/steakhouse	4
+bistro	en		amenity/restaurant	9
+bistrot	fr		cuisine=french	12
+bière	fr		cuisine=beer > amenity/pub|amenity/bar	17
+bloemenwinkel	nl		shop/florist	4
+bloemist	nl		shop/florist	16
+blood test	en		healthcare/laboratory	19
+blumenladen	de		shop/florist	62
+boat rental	en		amenity/boat_rental	6
+boba	en		cuisine=bubble_tea	3
+boba tea	en		cuisine=bubble_tea	172
+bocadillo	es		cuisine=sandwich > shop/deli	7
+bodegas	es		craft/winery > cuisine=wine	14
+body piercing	en		shop/piercing|shop/tattoo	32
+body shop	en		shop/car_repair	21
+boekhandel	nl		shop/books	3
+bolera	es		leisure/bowling_alley	13
+boliche	es	MX	leisure/bowling_alley	9
+boliche	pt		leisure/bowling_alley	9
+bolo	pt		cuisine=cake > shop/bakery|shop/pastry	6
+bolos	pt		cuisine=cake > shop/bakery|shop/pastry	5
+bolos	pt	PT	cuisine=cake > shop/bakery|shop/pastry	5
+book shop	en		shop/books	154
+books	en		shop/books	17
+bookshop	en		shop/books	20
+bookstore	en		shop/books	60
+boot stores	en		shop/shoes	36
+boots pharmacy	en	IE	amenity/pharmacy	4
+bootsverleih	de		amenity/boat_rental	4
+borracharia	pt		shop/tyres|shop/car_repair	8
+botanical gardens	en		leisure/garden/botanical	16
+botanischer garten	de		leisure/garden/botanical	4
+botas	es		shop/shoes	7
+boteco	pt		cuisine=beer > amenity/pub|amenity/bar	10
+bottle return depot	en		amenity/recycling_centre|amenity/recycling > shop/supermarket	7
+boucherie	fr		shop/butcher	63
+bouchon	fr		cuisine=french	3
+boulanger	fr		shop/bakery	4
+boulangerie	fr		cuisine=bread > shop/bakery	267
+boulderhalle	de		leisure/sports_centre/climbing	3
+bouldering	en		leisure/sports_centre/climbing	49
+bourbon	en		cuisine=whisky > craft/distillery|amenity/bar	5
+boutique de jouets	fr		shop/toys	6
+bouwmarkt	nl		shop/hardware|shop/doityourself	12
+bowling	de		leisure/bowling_alley	6
+bowling	en		leisure/bowling_alley	59
+bowling	fr		leisure/bowling_alley	8
+bowling	it		leisure/bowling_alley	5
+bowling alley	en		leisure/bowling_alley	139
+bowlingbahn	de		leisure/bowling_alley	8
+box de stockage	fr		shop/storage_rental	3
+boîte de nuit	fr		amenity/nightclub	18
+braceria	it		cuisine=steak_house > amenity/restaurant/steakhouse	4
+brake repair	en		shop/car_repair	9
+brasserie	fr		cuisine=french	37
+brasserie artisanale	fr		cuisine=beer > amenity/pub/microbrewery|amenity/bar	4
+brathähnchen	de		cuisine=chicken > cuisine=fried_chicken	3
+bratwurst	de		cuisine=german > cuisine=sausage > amenity/fast_food/hot_dog	3
+brauerei	de		craft/brewery	15
+brazilian food	en		cuisine=brazilian	3
+brazilian steakhouse	en		cuisine=brazilian	5
+bread	en		cuisine=bread > shop/bakery	27
+breakfast	en		cuisine=breakfast > amenity/cafe	622
+breakfast	en	AU	cuisine=breakfast > amenity/cafe	622
+breakfast	en	US	cuisine=breakfast > amenity/cafe	622
+breakfast near me	en		amenity/cafe|shop/bakery	9
+breakfast spots	en		amenity/cafe > cuisine=breakfast > cuisine=american	38
+brechó	pt		shop/clothes/second_hand|shop/charity	6
+brettspiele	de		shop/toys|shop/games	4
+breweries	en		craft/brewery	27
+brewery	en		craft/brewery	12
+bricolage	fr		shop/hardware|shop/doityourself	12
+bridal	en		shop/clothes/wedding	16
+bridal shop	en		shop/clothes/wedding	3
+briefkasten	de		amenity/post_box|amenity/post_office	6
+brillen	de		shop/optician	5
+brinquedos	pt		shop/toys	8
+brioche	it		cuisine=croissant > cuisine=french > shop/bakery	3
+brisket	en		cuisine=barbecue	13
+british	en		cuisine=british > amenity/pub	31
+broodjes	nl		cuisine=sandwich > shop/deli	3
+brouwerij	nl		cuisine=beer > amenity/pub/microbrewery|amenity/bar	7
+brunch	de		cuisine=brunch > amenity/cafe	10
+brunch	en		cuisine=brunch > amenity/cafe	447
+brunch	es		cuisine=brunch > amenity/cafe	7
+brunch	fr		cuisine=brunch > amenity/cafe	16
+brunch spots	en		cuisine=brunch > amenity/cafe	105
+buanderie	fr	CA	shop/laundry/self_service > shop/laundry	3
+bubble tea	en		cuisine=bubble_tea	68
+bubble tea	fr		cuisine=bubble_tea	3
+buceo	es		amenity/dive_centre|shop/scuba_diving	6
+buchhandlung	de		shop/books	24
+buchladen	de		shop/books	19
+buddhist temple	en		amenity/place_of_worship/buddhist	19
+buffet	de		cuisine=buffet	4
+buffet	en		cuisine=buffet	215
+buffet	es		cuisine=buffet	38
+buffet libre	es		cuisine=buffet	17
+buffet livre	pt		cuisine=buffet	4
+buffet à volonté	fr		cuisine=buffet	29
+bureau	en	TZ	amenity/bureau_de_change	5
+bureau de poste	fr		amenity/post_office	12
+bureau de tabac	fr		shop/tobacco|shop/kiosk	54
+burg	de		historic/castle	4
+burger	de		cuisine=burger	15
+burger	en		cuisine=burger	134
+burger	fr		cuisine=burger	4
+burgers	en		cuisine=burger	17
+burrito	en		cuisine=mexican > cuisine=burrito	63
+burritos	es		cuisine=mexican > cuisine=burrito	3
+bus station	en		amenity/bus_station	19
+bus terminal	en		amenity/bus_station	3
+butcher	en		shop/butcher	149
+butchers	en		shop/butcher	8
+butter chicken	en		cuisine=indian	7
+buzón	es		amenity/post_box|amenity/post_office	6
+bäckerei	de		shop/bakery	210
+bücherei	de		amenity/library	35
+bürgeramt	de		amenity/townhall|office/government	15
+cab	en		amenity/taxi	3
+cabañas	es		tourism/apartment|tourism/chalet	7
+cabeleireiro	pt		shop/hairdresser/barber > shop/hairdresser	20
+cabinet dentaire	fr		amenity/dentist	22
+cadeauwinkel	nl		shop/gift	4
+cadeaux	fr		shop/gift	4
+cafe	de		amenity/cafe	128
+cafe	en		amenity/cafe	318
+cafe	fr		amenity/cafe	195
+cafeteria	pt		cuisine=coffee_shop > amenity/cafe	45
+cafetería	es		cuisine=coffee_shop > amenity/cafe	89
+cafeterías	es		cuisine=coffee_shop > amenity/cafe	121
+caffè	it		cuisine=coffee_shop > amenity/cafe	7
+café	de		cuisine=coffee_shop > amenity/cafe	128
+café	es		cuisine=coffee_shop > amenity/cafe	71
+café	fr		cuisine=coffee_shop > amenity/cafe	195
+café	nl		amenity/cafe	6
+café	pt		cuisine=coffee_shop > amenity/cafe	22
+café	pt	PT	cuisine=coffee_shop > amenity/cafe	22
+café da manhã	pt		cuisine=breakfast > amenity/cafe	15
+café zum arbeiten	de		amenity/library|amenity/cafe|amenity/coworking_space	3
+cafés	fr		cuisine=coffee_shop > amenity/cafe	11
+caixa eletrônico	pt		amenity/atm|amenity/bank	6
+cajero automático	es		amenity/atm|amenity/bank	9
+cajun	en		cuisine=cajun	8
+cake	en		cuisine=cake > shop/bakery|shop/pastry	54
+cake shop	en		cuisine=cake > shop/bakery|shop/pastry	81
+cake shop	en	IN	cuisine=cake > shop/bakery|shop/pastry	81
+cakes	en		cuisine=cake > shop/bakery|shop/pastry	44
+caldo de cana	pt		cuisine=juice	4
+calzado	es	ES	shop/shoes	12
+calzature	it		shop/shoes	4
+calçados	pt		shop/shoes	14
+cambio	es		amenity/bureau_de_change|amenity/bank	4
+cambio de divisas	es		amenity/bureau_de_change|amenity/bank	5
+cambio de moneda	es		amenity/bureau_de_change|amenity/bank	4
+camisetas	es		shop/clothes	8
+camisetas	pt		shop/clothes	4
+campeggio	it		tourism/camp_site|tourism/caravan_site	62
+camperplaats	nl		tourism/caravan_site|tourism/camp_site	10
+campground	en		tourism/camp_site|tourism/caravan_site	22
+camping	es		tourism/camp_site|tourism/caravan_site	39
+camping	fr		tourism/camp_site|tourism/caravan_site	122
+camping	nl		tourism/camp_site|tourism/caravan_site	24
+camping	pt		tourism/camp_site|tourism/caravan_site	6
+camping site	en		tourism/camp_site|tourism/caravan_site	171
+campingplatz	de		tourism/camp_site|tourism/caravan_site	190
+campo de fútbol	es		leisure/pitch/soccer|leisure/pitch/futsal	8
+campsite	en		tourism/camp_site|tourism/caravan_site	27
+canapé	fr		shop/furniture	4
+cancelleria	it		shop/stationery	16
+candy	en		shop/confectionery	26
+candy	en	US	shop/confectionery	26
+candy store	en		shop/confectionery	9
+candy store	en	US	shop/confectionery	9
+cannabis	en		shop/cannabis	26
+cannabis dispensary	en		shop/cannabis	146
+cannoli	it		cuisine=sicilian > cuisine=italian > shop/pastry	3
+canteen	en		cuisine=canteen	3
+cantina	es		amenity/bar	9
+cantina	it		craft/winery > cuisine=wine	7
+cantine	it		craft/winery > cuisine=wine	4
+cantonese	en		cuisine=cantonese	10
+capacetes	pt		shop/motorcycle	3
+cappuccino	it		cuisine=coffee_shop > amenity/cafe	4
+car body repair shop	en		shop/car_repair	10
+car dealership	en		shop/car/second_hand > shop/car	30
+car garage	en		shop/car_repair	17
+car hire	en		amenity/car_rental	4
+car inspection	en		amenity/vehicle_inspection	3
+car insurance	en		office/insurance	5
+car park	en		amenity/parking	277
+car parts	en		shop/car_parts	4
+car rental	en		amenity/car_rental	66
+car repair	en		shop/car_repair	79
+car service	en		shop/car_repair	6
+car wash	en		amenity/car_wash	96
+carabinieri	it		amenity/police	6
+caravan park	en		tourism/camp_site|tourism/caravan_site	4
+caravan park	en	AU	tourism/camp_site|tourism/caravan_site	4
+carbonara	it		cuisine=italian > cuisine=pasta	4
+care home	en	GB	amenity/social_facility/nursing_home|amenity/social_facility/day_care	7
+caribbean	en		cuisine=caribbean	15
+caribbean food	en		cuisine=caribbean	11
+carne asada	es		cuisine=barbecue	8
+carnicería	es		shop/butcher	60
+carpet	en		shop/carpet|shop/flooring	32
+carpet cleaning	en		craft/cleaning	12
+carpet shop	en		shop/carpet	4
+carrelage	fr		shop/tiles|shop/bathroom_furnishing	7
+carros usados	pt		shop/car/second_hand > shop/car	5
+carros usados	pt	PT	shop/car/second_hand > shop/car	5
+carrosserie	fr		shop/car_repair	15
+cartes pokémon	fr		shop/toys|shop/games	5
+cartoleria	it		shop/stationery	9
+cartório	pt		office/notary	78
+cartório de notas	pt		office/notary	7
+carvery	en	GB	cuisine=british > amenity/pub	9
+carvery	en	IE	cuisine=british > amenity/pub	9
+casa de cambio	es		amenity/bureau_de_change|amenity/bank	4
+casa de cambio	es	AR	amenity/bureau_de_change|amenity/bank	4
+casa de cambio	pt		amenity/bureau_de_change	5
+casa de câmbio	pt		amenity/bureau_de_change|amenity/bank	5
+casa de empeño	es		shop/pawnbroker	10
+casa de repouso	pt		amenity/social_facility/nursing_home|amenity/social_facility/day_care	4
+casa de té	es		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	3
+casa di riposo	it		amenity/social_facility/nursing_home|amenity/social_facility/day_care	8
+casa lotérica	pt		shop/lottery	17
+casa vacanze	it		tourism/apartment|tourism/chalet	6
+casalinghi	it		shop/variety_store|shop/houseware	6
+caseificio	it		shop/cheese|shop/supermarket	6
+cash	en		amenity/atm|amenity/bank	9
+cash machine	en		amenity/atm|amenity/bank	19
+casino	en		amenity/casino	17
+casino	fr		amenity/casino	15
+casinos	es		amenity/casino	6
+casinò	it		amenity/casino	7
+castle	en		historic/castle	28
+catedral	es		amenity/place_of_worship/christian	16
+catering services	en		craft/caterer	10
+cathedral	en		amenity/place_of_worship/christian	8
+cathédrale	fr		amenity/place_of_worship/christian	9
+cattedrale	it		amenity/place_of_worship/christian	4
+cave à vin	fr		cuisine=wine > amenity/bar	7
+caverns	en		natural/cave_entrance	7
+caves	en		natural/cave_entrance	10
+caña	es	ES	cuisine=beer > amenity/pub|amenity/bar	3
+cejas	es		shop/beauty	3
+cell phone repair	en		craft/electronics_repair|shop/mobile_phone	37
+cenar	es		amenity/restaurant	3
+centre commercial	fr		shop/mall	41
+centre équestre	fr		leisure/horse_riding	5
+centro benessere	it		shop/beauty|shop/massage	8
+centro comercial	es		shop/mall	14
+centro comercial	pt		shop/mall	3
+centro commerciale	it		shop/mall	15
+centro de reciclaje	es		amenity/recycling_centre|amenity/recycling	4
+centro de salud	es		amenity/clinic	5
+centro ecuestre	es		leisure/horse_riding	4
+centro estetico	it		shop/beauty|shop/massage	14
+centros de masajes	es		shop/massage	5
+cera	es		shop/beauty	9
+ceramics class	en		craft/pottery > shop/craft|amenity/arts_centre	6
+cerrajero	es		shop/locksmith	31
+cerrajería	es		shop/locksmith	10
+cervecería	es		cuisine=beer > amenity/pub|amenity/bar	22
+cerveja	pt		cuisine=beer > amenity/pub|amenity/bar	4
+cerveja	pt	PT	cuisine=beer > amenity/pub|amenity/bar	4
+cerveja artesanal	pt		cuisine=beer > amenity/pub/microbrewery|amenity/bar	3
+cervejaria	pt	PT	cuisine=beer > amenity/pub|amenity/bar	15
+cervejaria artesanal	pt		cuisine=beer > amenity/pub/microbrewery|amenity/bar	5
+cerveza	es		cuisine=beer > amenity/pub|amenity/bar	21
+cerveza	es	AR	cuisine=beer > amenity/pub|amenity/bar	21
+cerveza	es	ES	cuisine=beer > amenity/pub|amenity/bar	21
+cerveza	es	MX	cuisine=beer > amenity/pub|amenity/bar	21
+cerveza artesanal	es		cuisine=beer > amenity/pub/microbrewery|amenity/bar	11
+ceviche	es		cuisine=peruvian > cuisine=ecuadorian > cuisine=mexican > cuisine=chilean > amenity/restaurant/seafood	10
+chai	en	IN	cuisine=tea > amenity/cafe/teahouse > amenity/cafe	12
+chambre d'hôtes	fr		tourism/guest_house	13
+change	fr		amenity/bureau_de_change|amenity/bank	5
+chapel	en		amenity/place_of_worship/christian	7
+chapelle	fr		amenity/place_of_worship/christian	4
+charcuterie	en		shop/deli	5
+charger	en		shop/mobile_phone|shop/electronics	7
+charging point	en		amenity/charging_station	11
+charging station	en		amenity/charging_station	39
+chaussures	fr		shop/shoes	14
+chaveiro	pt		shop/locksmith	36
+cheese	en		shop/cheese|shop/supermarket	34
+cheese shop	en		shop/cheese|shop/supermarket	9
+cheeseburger	en		cuisine=burger	6
+cheesecake	en		cuisine=cheesecake > cuisine=cake > shop/pastry|shop/bakery	16
+cheesesteak	en		cuisine=sandwich > cuisine=american	10
+chemische reinigung	de		shop/dry_cleaning	3
+chemist	en		amenity/pharmacy	89
+chicken	en		cuisine=chicken > cuisine=fried_chicken	169
+chicken wings	en		cuisine=wings > cuisine=chicken	53
+chiesa	it		amenity/place_of_worship/christian	93
+chilaquiles	es	MX	cuisine=breakfast > amenity/cafe	16
+child care	en		amenity/kindergarten	45
+childcare	en		amenity/kindergarten	40
+chili	en		cuisine=chili	4
+chinees	nl		cuisine=chinese	15
+chinese	en		cuisine=chinese	369
+chinese food	en		cuisine=chinese	182
+chinese takeaway	en		cuisine=chinese	7
+chinese takeaway	en	GB	cuisine=chinese	7
+chinese takeout	en		cuisine=chinese	26
+chinesisch	de		cuisine=chinese	4
+chinesisches restaurant	de		cuisine=chinese	10
+chinois	fr		cuisine=chinese	30
+chip shop	en		cuisine=fish_and_chips	7
+chips	en	AU	cuisine=fries > amenity/fast_food/fish_and_chips	6
+chips	en	GB	cuisine=fries > amenity/fast_food/fish_and_chips	6
+chips	en	IE	cuisine=fries > amenity/fast_food/fish_and_chips	6
+chips	en	NZ	cuisine=fries > amenity/fast_food/fish_and_chips	6
+chocolat	fr		shop/chocolate|cuisine=chocolate > shop/confectionery	12
+chocolate	en		shop/chocolate|cuisine=chocolate > shop/confectionery	34
+chocolate	es		shop/chocolate|cuisine=chocolate > shop/confectionery	7
+chocolate	pt		shop/chocolate|cuisine=chocolate > shop/confectionery	6
+chocolate shop	en		shop/chocolate|cuisine=chocolate > shop/confectionery	22
+chocolaterie	fr		shop/chocolate|cuisine=chocolate > shop/confectionery	7
+chocolatier	en		shop/chocolate|cuisine=chocolate > shop/confectionery	10
+chopp	pt		cuisine=beer > amenity/pub|amenity/bar	5
+christmas trees	en		shop/garden_centre|shop/florist	4
+chuletón	es		cuisine=steak_house > amenity/restaurant/steakhouse	4
+church	en		amenity/place_of_worship/christian	222
+churrascaria	pt		cuisine=barbecue	70
+churrasco	pt		cuisine=barbecue	15
+churrería	es		cuisine=churro > cuisine=spanish > amenity/cafe	32
+churros	es		cuisine=churro > cuisine=spanish > amenity/cafe	24
+château	fr		historic/castle	19
+cigar	en		shop/tobacco|shop/e-cigarette	16
+cigar shop	en		shop/tobacco|shop/e-cigarette	27
+cigar store	en		shop/tobacco|shop/e-cigarette	3
+cigares	fr		shop/tobacco|shop/kiosk	6
+cigarette électronique	fr		shop/e-cigarette	3
+cigarettes	en		shop/tobacco|shop/kiosk	5
+cigars	en		shop/tobacco|shop/kiosk	7
+cine	es		amenity/cinema	111
+cinema	en		amenity/cinema	287
+cinema	fr		amenity/cinema	86
+cinema	it		amenity/cinema	25
+cinema	pt		amenity/cinema	16
+cinemas	pt		amenity/cinema	6
+cines	es		amenity/cinema	21
+cinese	it		cuisine=chinese	33
+cinnamon rolls	en		cuisine=swedish > cuisine=pastry > shop/bakery	3
+cinéma	fr		amenity/cinema	86
+cioccolateria	it		shop/chocolate|cuisine=chocolate > shop/confectionery	3
+cioccolato	it		shop/chocolate|cuisine=chocolate > shop/confectionery	3
+clam chowder	en		cuisine=seafood > cuisine=american	3
+clases de baile	es		amenity/dancing_school|leisure/dance	4
+clases de canto	es		amenity/music_school	3
+clases de natación	es	MX	leisure/sports_centre/swimming|leisure/swimming_pool	16
+clases de yoga	es		leisure/fitness_centre/yoga	3
+claw machine	en		leisure/amusement_arcade > leisure/bowling_alley	10
+climbing	en		leisure/sports_centre/climbing	38
+climbing gym	en		leisure/sports_centre/climbing	86
+climbing wall	en		leisure/sports_centre/climbing	7
+clinic	en		amenity/clinic	378
+clinica veterinaria	it		amenity/veterinary	3
+clothes	en		shop/clothes	24
+clothes store	en		shop/clothes	5
+clothing	en		shop/clothes	165
+clothing donation	en		shop/clothes/second_hand|shop/second_hand|shop/charity	6
+clothing shop	en		shop/clothes	15
+club	de		amenity/nightclub	9
+club	en		amenity/nightclub	148
+clínica	es		amenity/hospital	55
+clínica dental	es		amenity/dentist	39
+clínica veterinária	pt		amenity/veterinary	15
+coats	en		shop/clothes	4
+cobbler	en		craft/shoemaker|shop/shoe_repair	3
+cobbler	en	IN	craft/shoemaker|shop/shoe_repair	3
+cocktail	it		cuisine=cocktail > amenity/bar	3
+cocktail bar	en		cuisine=cocktail > amenity/bar	26
+cocktails	de		cuisine=cocktail > amenity/bar	3
+cocktails	en		cuisine=cocktail > amenity/bar	122
+cocktails	fr		cuisine=cocktail > amenity/bar	4
+cocteles	es		cuisine=cocktail > amenity/bar	15
+coffee	en		cuisine=coffee_shop > amenity/cafe	1782
+coffee shop	en		cuisine=coffee_shop > amenity/cafe	1118
+coiffeur	fr		shop/hairdresser/barber > shop/hairdresser	28
+coin laundry	en		shop/laundry/self_service > shop/laundry	45
+colazione	it		cuisine=breakfast > amenity/cafe	12
+colchones	es		shop/bed	11
+colchão	pt		shop/bed	7
+colchões	pt		shop/bed	14
+colegio	es		amenity/school	8
+collège	fr		amenity/school	21
+colombian	en		cuisine=colombian	11
+colégio	pt		amenity/school	3
+combustível	pt		amenity/fuel	35
+comedy club	en		amenity/theatre > amenity/bar|amenity/nightclub	3
+comedy clubs	en		amenity/theatre > amenity/bar|amenity/nightclub	10
+comer	es		amenity/restaurant	481
+comida	es		amenity/restaurant	175
+comida	pt		amenity/restaurant	29
+comida a domicilio	es		amenity/fast_food|amenity/restaurant	4
+comida brasileña	es		cuisine=brazilian	3
+comida casera	es		amenity/restaurant|amenity/fast_food/cafeteria	5
+comida china	es		cuisine=chinese	41
+comida coreana	es		cuisine=korean	17
+comida corrida	es	MX	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	5
+comida española	es		cuisine=spanish	7
+comida griega	es		cuisine=greek	8
+comida india	es		cuisine=indian	9
+comida italiana	es		cuisine=italian	19
+comida japonesa	es		cuisine=japanese	43
+comida japonesa	pt		cuisine=japanese	25
+comida libanesa	es		cuisine=lebanese	4
+comida mexicana	es		cuisine=mexican	27
+comida para llevar	es		amenity/fast_food|amenity/restaurant	23
+comida peruana	es		cuisine=peruvian	10
+comida rápida	es		amenity/fast_food	6
+comida tailandesa	es		cuisine=thai	7
+comida tailandesa	pt		cuisine=thai	3
+comida turca	es		cuisine=turkish	6
+comida vegana	es		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	6
+comida vegetariana	es		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	7
+comida vietnamita	es		cuisine=vietnamese	4
+comida árabe	es		cuisine=arab > cuisine=middle_eastern	8
+comisaría	es		amenity/police	29
+community college	en		amenity/college|amenity/university	13
+complexe sportif	fr		leisure/sports_centre	3
+computer repair	en		shop/computer|craft/electronics_repair	22
+computer reparatur	de		shop/computer|craft/electronics_repair	5
+concesionario	es	ES	shop/car/second_hand > shop/car	4
+concessionaria	it		shop/car/second_hand > shop/car	17
+concessionnaire	fr		shop/car/second_hand > shop/car	31
+concessionnaire voiture	fr		shop/car	5
+concessionária	pt		shop/car/second_hand > shop/car	37
+confeitaria	pt		cuisine=cake > shop/bakery|shop/pastry	27
+conserto de celular	pt		craft/electronics_repair|shop/mobile_phone	9
+conserto de computador	pt		shop/computer|craft/electronics_repair	6
+conserto de notebook	pt		shop/computer|craft/electronics_repair	3
+conserto de tv	pt		craft/electronics_repair > shop/electronics	3
+consignment	en	US	shop/clothes/second_hand|shop/charity	9
+consignment shop	en		shop/clothes/second_hand|shop/second_hand|shop/charity	5
+consignment store	en		shop/clothes/second_hand|shop/second_hand|shop/charity	5
+consultorio	es	CL	amenity/clinic	3
+consultorio dental	es		amenity/dentist	32
+contact lenses	en		shop/optician	3
+contrôle technique	fr		amenity/vehicle_inspection	29
+convenience store	en		shop/convenience	33
+convento	it		amenity/monastery|amenity/place_of_worship/christian	3
+cookie	en		cuisine=cookie > shop/bakery|shop/pastry	3
+cookie shop	en		cuisine=cookie > shop/bakery|shop/pastry	17
+cookies	en		cuisine=cookie > shop/bakery|shop/pastry	21
+cookies	en	AU	cuisine=cookie > shop/bakery|shop/pastry	21
+cookies	en	GB	cuisine=cookie > shop/bakery|shop/pastry	21
+copas	es		cuisine=cocktail > amenity/bar	7
+copisteria	it		shop/copyshop	39
+copistería	es		shop/copyshop	6
+copistería	es	ES	shop/copyshop	6
+copyshop	de		shop/copyshop	13
+coque téléphone	fr		shop/mobile_phone_accessories|shop/mobile_phone	3
+cordonnier	fr		craft/shoemaker|shop/shoe_repair	8
+coreana	es		cuisine=korean	11
+coreano	es		cuisine=korean	15
+corn dog	en		cuisine=hot_dog > cuisine=sausage	3
+correio	pt		amenity/post_office	5
+correios	pt		amenity/post_office|amenity/parcel_locker	8
+correos	es		amenity/post_office	30
+cortinas	es		shop/household_linen	3
+cortinas	pt		shop/household_linen	5
+coréen	fr		cuisine=korean	19
+cosmetici	it		shop/cosmetics|shop/beauty	3
+cosmetics	en		shop/cosmetics|shop/beauty	11
+cosméticos	pt		shop/cosmetics|shop/beauty	7
+costume	en		shop/party	11
+costume shop	en		shop/party	11
+costumes	en		shop/party	5
+costumes	fr		shop/clothes/suits	8
+counseling	en	US	healthcare/psychotherapist	7
+counselling	en		healthcare/psychotherapist	8
+cours de danse	fr		amenity/dancing_school|leisure/dance	3
+cours de yoga	fr		leisure/fitness_centre/yoga	3
+court de tennis	fr		leisure/pitch/tennis	4
+courthouse	en		amenity/courthouse	5
+coworking	en		amenity/coworking_space	17
+coworking	pt		amenity/coworking_space	21
+coworking space	en		amenity/coworking_space	39
+coxinha	pt	BR	cuisine=brazilian > shop/bakery	3
+craft beer	en		cuisine=beer > amenity/pub/microbrewery|amenity/bar	13
+craft supplies	en		shop/craft	6
+crazy golf	en		leisure/miniature_golf	4
+creche	pt		amenity/childcare|amenity/kindergarten	22
+creche	pt	PT	amenity/childcare|amenity/kindergarten	22
+cremation	en		shop/funeral_directors|amenity/funeral_hall	8
+croissant	en		cuisine=croissant > cuisine=french > shop/bakery	11
+crèche	fr		amenity/kindergarten	7
+crème glacée	fr	CA	amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	3
+cuban	en		cuisine=cuban	13
+cucina	it		amenity/restaurant	52
+cucina cinese	it		cuisine=chinese	15
+cucina filippina	it		cuisine=filipino	3
+cucina giapponese	it		cuisine=japanese	4
+cucina greca	it		cuisine=greek	7
+cucina indiana	it		cuisine=indian	9
+cucina messicana	it		cuisine=mexican	6
+cucina peruviana	it		cuisine=peruvian	4
+cucina vegana	it		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	4
+cucina vegetariana	it		cuisine=vegetarian	3
+cuisine	en		amenity/restaurant	293
+cuisine	fr		amenity/restaurant	48
+cuisine africaine	fr		cuisine=african	4
+cuisine asiatique	fr		cuisine=asian	32
+cuisine chinoise	fr		cuisine=chinese	10
+cuisine coréenne	fr		cuisine=korean	18
+cuisine française	fr		cuisine=french	11
+cuisine grecque	fr		cuisine=greek	5
+cuisine géorgienne	fr		cuisine=georgian	3
+cuisine indienne	fr		cuisine=indian	20
+cuisine italienne	fr		cuisine=italian	33
+cuisine japonaise	fr		cuisine=japanese	4
+cuisine libanaise	fr		cuisine=lebanese	14
+cuisine marocaine	fr		cuisine=moroccan	3
+cuisine mexicaine	fr		cuisine=mexican	6
+cuisine portugaise	fr		cuisine=portuguese	3
+cuisine restaurant	en		amenity/restaurant	237
+cuisine thaïlandaise	fr		cuisine=thai	7
+cuisine turque	fr		cuisine=turkish	3
+cuisine vietnamienne	fr		cuisine=vietnamese	11
+cupcake shop	en		shop/pastry|shop/bakery	8
+cupcakes	en		shop/pastry|shop/bakery	3
+currency exchange	en		amenity/bureau_de_change|amenity/bank	40
+curry	en		cuisine=curry	42
+currywurst	de		cuisine=german > cuisine=sausage > amenity/fast_food/hot_dog	16
+curso de inglês	pt		amenity/language_school	3
+curtains	en		shop/household_linen	12
+cyber cafe	en		amenity/internet_cafe	6
+cyber cafe	en	KE	amenity/internet_cafe	6
+cyber cafe	en	NG	amenity/internet_cafe	6
+câmbio	pt		amenity/bureau_de_change|amenity/bank	7
+cócteles	es		cuisine=cocktail > amenity/bar	15
+dachdecker	de		craft/roofer	5
+dance classes	en		amenity/dancing_school|leisure/dance	49
+dance studio	en		amenity/dancing_school|leisure/dance	8
+danse	fr		amenity/dancing_school|leisure/dance	12
+darts	en		sport=darts > amenity/pub|amenity/bar	5
+dates	en		cuisine=dates > shop/confectionery	3
+day care	en		amenity/childcare|amenity/kindergarten	5
+day spa	en		shop/beauty|shop/massage	11
+daycare	en		amenity/kindergarten	51
+deep tissue massage	en		shop/massage	4
+degustazione vini	it		craft/winery > cuisine=wine	5
+delegacia	pt		amenity/police	25
+delivery	pt		amenity/fast_food|amenity/restaurant	14
+dental	en		amenity/dentist	243
+dental clinic	en		amenity/dentist	95
+dentist	en		amenity/dentist	193
+dentista	es		amenity/dentist	69
+dentista	it		amenity/dentist	32
+dentista	pt		amenity/dentist	34
+dentiste	fr		amenity/dentist	35
+depilación	es		shop/beauty	23
+depilación de cejas	es		shop/beauty	5
+depilación láser	es		shop/beauty	6
+dermatologist	en		amenity/doctors/dermatology	24
+dermatologista	pt		amenity/doctors/dermatology	13
+dermatologo	it		amenity/doctors/dermatology	5
+dermatologue	fr		amenity/doctors/dermatology	19
+dermatólogo	es		amenity/doctors/dermatology	17
+desayuno	es		cuisine=breakfast > amenity/cafe	20
+desayunos	es		cuisine=breakfast > amenity/cafe	5
+desayunos	es	MX	cuisine=breakfast > amenity/cafe	5
+dessert place	en		shop/pastry|amenity/ice_cream|amenity/cafe	3
+deutschkurs	de		amenity/language_school	3
+dierenarts	nl		amenity/veterinary	8
+dierenwinkel	nl		shop/pet	7
+diesel	es		amenity/fuel	4
+dim sum	en		cuisine=dim_sum > cuisine=chinese	114
+diner	en	US	cuisine=breakfast > amenity/cafe	86
+dining	en		amenity/restaurant > amenity/fast_food	259
+dining options	en		amenity/restaurant > amenity/fast_food	107
+dinner	en		amenity/restaurant	252
+discos de vinilo	es		shop/music	3
+discoteca	es		amenity/nightclub	9
+discoteca	it		amenity/nightclub	4
+discotheek	nl		amenity/nightclub	3
+discothèque	fr		amenity/nightclub	17
+discount shops	en		shop/variety_store|shop/second_hand > shop/convenience	3
+disfraces	es		shop/party	19
+dishwasher	en		shop/appliance	3
+dispensary	en		shop/cannabis	84
+distributeur	fr		amenity/atm|amenity/bank	16
+dive bar	en	US	amenity/bar	3
+diving	en		amenity/dive_centre|shop/scuba_diving	6
+diy store	en		shop/doityourself|shop/trade	6
+diésel	es		amenity/fuel	4
+dmv	en	US	office/government|amenity/driving_school	9
+doceria	pt		cuisine=cake > shop/bakery|shop/pastry	8
+doces	pt		shop/confectionery	20
+doces	pt	PT	shop/confectionery	20
+docteur	fr		amenity/doctors/general > amenity/doctors	34
+doctor	en		amenity/doctors/general > amenity/doctors	68
+doctor	es		amenity/doctors/general > amenity/doctors	12
+doctors	en		amenity/doctors/general > amenity/doctors	24
+dog boarding	en		amenity/animal_boarding	12
+dog daycare	en		amenity/animal_boarding	5
+dog grooming	en		shop/pet_grooming	19
+dog park	en		leisure/dog_park	7
+doggy daycare services	en		amenity/animal_boarding	6
+dolci	it		cuisine=cake > shop/bakery|shop/pastry	8
+dollar store	en		shop/variety_store|shop/houseware	7
+dollar store	en	US	shop/variety_store|shop/houseware	7
+domaine viticole	fr		craft/winery > cuisine=wine	4
+donde comer	es		amenity/restaurant	15
+donut	en		cuisine=donut > shop/bakery	17
+donut shop	en		cuisine=donut > shop/bakery	69
+donuts	en		cuisine=donut > shop/bakery	8
+dosa	en		cuisine=indian > cuisine=south_indian	26
+dottore	it		amenity/doctors/general > amenity/doctors	17
+dottore di medicina generale	it		amenity/doctors	8
+doughnut	en		cuisine=donut > shop/bakery	3
+doughnuts	en		cuisine=donut > shop/bakery	4
+dove fare colazione	it		amenity/cafe|shop/bakery	7
+dove mangiare	it		amenity/restaurant	11
+dresses	en		shop/clothes	24
+drive through	en		amenity/fast_food	13
+drive thru	en		amenity/fast_food	7
+driving lessons	en		amenity/driving_school	4
+driving range	en		leisure/golf_course	101
+driving range for golf	en		leisure/golf_course	12
+driving school	en		amenity/driving_school	12
+driving test	en		amenity/driving_school	15
+driving test centre	en		office/government|amenity/driving_school	5
+droguería	es	CO	amenity/pharmacy	3
+drucken	de		shop/copyshop	5
+druckerei	de		shop/copyshop	34
+dry cleaners	en		shop/dry_cleaning	25
+dry cleaning	en		shop/dry_cleaning	144
+dry cleaning service	en		shop/dry_cleaning	69
+dry cleaning services	en		shop/dry_cleaning	56
+dulce de leche	es		cuisine=argentinian > shop/supermarket	3
+dulces	es		shop/confectionery	31
+dumplings	en		cuisine=dumpling > amenity/restaurant/chinese	21
+duplicazione chiavi	it		craft/key_cutter|shop/locksmith	4
+déchetterie	fr		amenity/recycling_centre|amenity/recycling	4
+déguisement	fr		shop/party	4
+déguisements	fr		shop/party	12
+dégustation	fr		craft/winery > cuisine=wine	9
+déjeuner	fr		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	24
+déjeuner	fr	BE	cuisine=breakfast > amenity/cafe	24
+déjeuner	fr	CA	cuisine=breakfast > amenity/cafe	24
+déjeuner	fr	FR	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	24
+déménagement	fr		office/moving_company	5
+dépanneur	fr	CA	shop/convenience	12
+dépôt vente	fr		shop/second_hand|shop/pawnbroker	4
+dónde comer	es		amenity/restaurant	15
+döner	de		cuisine=kebab > amenity/restaurant/turkish	43
+döner kebab	de		cuisine=kebab > amenity/restaurant/turkish	132
+e-cigarette	fr		shop/e-cigarette	3
+ear piercing	en		shop/piercing|shop/tattoo	11
+eat lunch	en		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	7
+edicola	it		shop/newsagent	12
+eggs benedict	en		amenity/cafe > cuisine=breakfast > cuisine=american	13
+egyptian	en		cuisine=egyptian	9
+einkaufszentrum	de		shop/mall	7
+eiscafé	de		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	21
+eisdiele	de		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	32
+eislaufen	de		leisure/ice_rink	4
+electrician	en		craft/electrician	30
+electricista	es		craft/electrician	11
+electrodomésticos	es		shop/appliance	15
+electrodomésticos	es	AR	shop/appliance	15
+electrodomésticos	es	ES	shop/appliance	15
+electronic shop	en		shop/electronics > shop/computer	8
+electronics	en		shop/electronics	41
+electronics store	en		shop/electronics	17
+electrónica	es		shop/electronics	21
+electrónica	es	ES	shop/electronics	21
+elektriker	de		craft/electrician	17
+elektronica	nl		shop/electronics	3
+elementary school	en		amenity/school	27
+eletricista	pt		craft/electrician	4
+eletrónica	pt	PT	shop/electronics	11
+eletrônicos	pt		shop/electronics	24
+elettrauto	it		shop/car_repair	8
+elettricista	it		craft/electrician	6
+elettrodomestici	it		shop/appliance	6
+elettronica	it		shop/electronics	11
+emergency room	en		amenity/hospital	6
+emergency vet	en		amenity/veterinary	3
+empanadas	es		cuisine=empanada > cuisine=argentinian > cuisine=chilean > cuisine=colombian > cuisine=venezuelan > cuisine=bolivian > shop/bakery	23
+engagement rings	en		shop/jewelry	6
+english breakfast	en		cuisine=british > cuisine=breakfast > amenity/cafe	20
+enoteca	it		cuisine=wine > amenity/bar	15
+entreprise de couverture	fr		craft/roofer	5
+equitación	es		leisure/horse_riding	3
+er near me	en		amenity/hospital	20
+ersatzteile	de		shop/car_parts	5
+escalada	es		leisure/sports_centre/climbing	21
+escalada	pt		leisure/sports_centre/climbing	3
+escape game	fr		leisure/escape_game	3
+escape room	de		leisure/escape_game	3
+escape room	en		leisure/escape_game	118
+escape rooms	en		leisure/escape_game	16
+escola	pt		amenity/school	84
+escola particular	pt		amenity/school	8
+escola privada	pt		amenity/school	6
+escola pública	pt		amenity/school	18
+escuela	es		amenity/school	147
+escuela pública	es		amenity/school	3
+espaço para eventos	pt		amenity/events_venue	4
+española	es		cuisine=spanish > cuisine=paella	3
+espetinho	pt		cuisine=barbecue	6
+espresso	en		cuisine=coffee_shop > amenity/cafe	15
+esquí	es		landuse/winter_sports	6
+essen	de		amenity/restaurant	44
+essen zum mitnehmen	de		amenity/fast_food|amenity/restaurant	5
+essence	fr		amenity/fuel	4
+estacion	es		public_transport/station_train > railway/station	39
+estacionamento	pt		amenity/parking	103
+estacionamiento	es		amenity/parking	90
+estación	es		public_transport/station_train > railway/station	39
+estación de autobuses	es		amenity/bus_station	22
+estación de carga	es		amenity/charging_station	7
+estación de esquí	es		landuse/winter_sports	5
+estación de policía	es		amenity/police	10
+estación de servicio	es		amenity/fuel	30
+estación de servicio	es	AR	amenity/fuel	30
+estación de servicio	es	PY	amenity/fuel	30
+estación de tren	es		public_transport/station_train > railway/station	13
+estanco	es	ES	shop/tobacco|shop/kiosk	77
+estande de tiro	pt		leisure/sports_centre/shooting	5
+estação de metro	pt		public_transport/station_subway	13
+estação de metrô	pt		public_transport/station_subway	13
+estação de trem	pt		public_transport/station_train > railway/station	4
+estação ferroviária	pt		public_transport/station_train > railway/station	3
+estação rodoviária	pt		amenity/bus_station	23
+estádio	pt		leisure/stadium	6
+eten	nl		amenity/restaurant	11
+ethiopian	en		cuisine=ethiopian	17
+ethiopian food	en		cuisine=ethiopian	19
+european	en		cuisine=european	28
+ev charging	en		amenity/charging_station	133
+exame de sangue	pt		healthcare/laboratory	6
+exames	pt		healthcare/laboratory	14
+expert comptable	fr		office/accountant|office/tax_advisor	7
+extranjería	es		office/government	8
+eye care	en		shop/optician|healthcare/optometrist	35
+eye doctor	en		healthcare/optometrist|shop/optician	75
+eye exam	en		shop/optician	6
+eye examination	en		shop/optician|healthcare/optometrist	11
+eyebrow threading	en		shop/beauty	16
+eyebrows	en		shop/beauty	15
+eyeglasses	en		shop/optician|healthcare/optometrist	41
+eyelash extensions	en		shop/beauty	7
+eyewear	en		shop/optician|healthcare/optometrist	14
+fabric	en		shop/fabric	34
+facial	en		shop/beauty|shop/massage	39
+faculdade	pt		amenity/university	5
+facultad	es		amenity/university	6
+fade haircut	en		shop/hairdresser/barber	6
+fahrradladen	de		shop/bicycle|amenity/bicycle_repair_station	13
+fahrradreparatur	de		shop/bicycle|amenity/bicycle_repair_station	13
+fahrradwerkstatt	de		shop/bicycle|amenity/bicycle_repair_station	8
+fahrschule	de		amenity/driving_school	68
+falafel	de		cuisine=falafel > cuisine=arab > cuisine=israeli > cuisine=egyptian > cuisine=lebanese	4
+falafel	en		cuisine=falafel > cuisine=arab > cuisine=israeli > cuisine=egyptian > cuisine=lebanese	17
+fantasias	pt		shop/party	6
+farm shop	en		shop/farm	27
+farmacia	es		amenity/pharmacy	26
+farmacia	it		amenity/pharmacy	47
+farmacia	pt		amenity/pharmacy	133
+farmacia abierta	es		amenity/pharmacy	3
+farmacias	es		amenity/pharmacy	168
+farmers market	en		shop/farm|amenity/marketplace	63
+farms	en		shop/farm	9
+farmácia	pt		amenity/pharmacy	133
+fast food	de		amenity/fast_food	3
+fast food	en		amenity/fast_food	58
+fast food	fr		amenity/fast_food	16
+feijoada	pt		cuisine=brazilian > cuisine=portuguese	6
+feinkost	de		shop/deli	3
+feira	pt		amenity/marketplace	22
+feira livre	pt		amenity/marketplace	5
+ferienwohnung	de		tourism/apartment|tourism/chalet	31
+ferramenta	it		shop/hardware|shop/doityourself	9
+ferramentas	pt		shop/hardware|shop/doityourself	14
+ferramentas	pt	PT	shop/hardware|shop/doityourself	14
+ferretería	es		shop/hardware|shop/doityourself	141
+ferretería	es	MX	shop/hardware|shop/doityourself	141
+ferry	en		amenity/ferry_terminal	8
+ferry terminal	en		amenity/ferry_terminal	4
+fietsenmaker	nl		shop/bicycle|amenity/bicycle_repair_station	3
+fietsenwinkel	nl		shop/bicycle|amenity/bicycle_repair_station	8
+filipino	en		cuisine=filipino	22
+filipino food	en		cuisine=filipino	9
+finanzamt	de		office/government/tax	3
+fine dining	en		cuisine=fine_dining	8
+fiori	it		shop/florist	26
+fiorista	it		shop/florist	7
+fire	en		amenity/fire_station	51
+fire department	en		amenity/fire_station	18
+firearms	en		shop/weapons|shop/hunting	43
+fisch	de		cuisine=fish	5
+fischmarkt	de		shop/seafood|amenity/marketplace	7
+fischrestaurant	de		cuisine=seafood	5
+fish	en		cuisine=fish	35
+fish and chips	en		cuisine=fish_and_chips	117
+fish market	en		shop/seafood	12
+fish shop	en		shop/seafood	5
+fishing bait	en		shop/fishing	6
+fishing gear	en		shop/fishing	6
+fishing tackle	en		shop/fishing	22
+fishmonger	en		shop/seafood	11
+fisioterapeuta	es		healthcare/physiotherapist	37
+fisioterapeuta	pt		healthcare/physiotherapist	6
+fisioterapia	es		healthcare/physiotherapist	20
+fisioterapia	pt		healthcare/physiotherapist	8
+fisioterapista	it		healthcare/physiotherapist	4
+fitness	en		leisure/fitness_centre	1414
+fitness	fr		leisure/fitness_centre	92
+fitness	nl		leisure/fitness_centre	11
+fitness centre	en		leisure/fitness_centre	96
+fitness classes	en		leisure/fitness_centre|leisure/sports_centre	8
+fitnessstudio	de		leisure/fitness_centre	51
+flat tire	en		shop/tyres|shop/car_repair	11
+flat tire	en	US	shop/tyres|shop/car_repair	11
+flea markets	en		amenity/marketplace	14
+fleischerei	de		shop/butcher	15
+fleuriste	fr		shop/florist	31
+fleurs	fr		shop/florist	52
+florería	es		shop/florist	3
+flores	es		shop/florist	91
+flores	pt		shop/florist	33
+flores	pt	PT	shop/florist	33
+floricultura	pt		shop/florist	33
+florist	en		shop/florist	81
+floristería	es		shop/florist	4
+flower delivery	en		shop/florist	7
+flower shop	en		shop/florist	183
+flowers	en		shop/florist	25
+flu shot	en		amenity/pharmacy|amenity/clinic	3
+flughafen	de		aeroway/aerodrome	28
+focacceria	it		cuisine=italian > cuisine=focaccia > shop/bakery	3
+focaccia	it		cuisine=italian > cuisine=focaccia > shop/bakery	9
+fondue	fr		cuisine=swiss > cuisine=fondue	5
+fondue chinoise	fr		cuisine=hotpot > cuisine=chinese	3
+fontanero	es		craft/plumber	4
+fontanero	es	ES	craft/plumber	4
+food	en		amenity/restaurant	614
+food court	en		amenity/food_court	22
+food court	en	SG	amenity/food_court	22
+food delivery	en		amenity/fast_food|amenity/restaurant	11
+food places	en		amenity/restaurant	5
+food restaurant	en		amenity/restaurant	993
+food shop	en		shop/supermarket|shop/convenience	10
+food store	en		shop/supermarket	32
+food truck	en		cuisine=street_food > amenity/marketplace	7
+food trucks	en		cuisine=street_food > amenity/marketplace	15
+foot doctor	en		healthcare/podiatrist	7
+foot massage	en		shop/massage	6
+football field	en	US	leisure/pitch/american_football|leisure/pitch/soccer	7
+formal wear	en		shop/clothes/suits > shop/clothes|shop/tailor	4
+forró	pt		amenity/dancing_school|leisure/dance	5
+fotoautomat	de		shop/photo|amenity/photo_booth	4
+fotocopias	es		shop/copyshop	37
+fotocopias	es	AR	shop/copyshop	37
+fotocopias	es	ES	shop/copyshop	37
+fotocopie	it		shop/copyshop	10
+fotograf	de		craft/photographer|shop/photo	26
+frame shop	en		shop/frame > shop/art	6
+francesa	es		cuisine=french	3
+frango assado	pt		cuisine=chicken	7
+frauenarzt	de		amenity/doctors/gynaecology	12
+freibad	de		leisure/sports_centre/swimming|leisure/swimming_pool	39
+freizeitpark	de		tourism/theme_park	5
+french	en		cuisine=french	91
+french fries	en		cuisine=fries	6
+french toast	en		amenity/cafe > cuisine=breakfast > cuisine=american	6
+fresh juice	en		cuisine=juice	3
+fried chicken	en		cuisine=chicken > cuisine=fried_chicken	108
+fries	en		cuisine=fries	9
+friggitoria	it		amenity/fast_food	3
+friperie	fr		shop/clothes/second_hand|shop/charity	6
+friseur	de		shop/hairdresser/barber > shop/hairdresser	236
+frisör	de		shop/hairdresser/barber > shop/hairdresser	4
+friterie	fr		cuisine=fries	11
+frites	fr		cuisine=fries	5
+fromage	fr		shop/cheese|shop/supermarket	17
+fromagerie	fr		shop/cheese|shop/supermarket	3
+froyo	en		cuisine=frozen_yogurt > amenity/ice_cream	7
+frozen yogurt	en		cuisine=frozen_yogurt > amenity/ice_cream	5
+fruit	en		shop/greengrocer	17
+fruits	fr		shop/greengrocer	4
+fruits de mer	fr		cuisine=seafood	6
+fruits et légumes	fr		shop/greengrocer	3
+frutas	pt		shop/greengrocer	4
+frutos do mar	pt		cuisine=seafood	8
+frutta	it		shop/greengrocer	4
+frutta e verdura	it		shop/greengrocer	4
+frühstück	de		cuisine=breakfast > amenity/cafe	71
+frühstück	de	CH	cuisine=breakfast > amenity/cafe	71
+fuel	en		amenity/fuel	12
+fuel station	en		amenity/fuel	90
+fuel stations	en		amenity/fuel	32
+fufu	en		cuisine=ghanaian > cuisine=nigerian > cuisine=cameroonian > cuisine=congolese	3
+full english	en	GB	cuisine=british > cuisine=breakfast > amenity/cafe	14
+funerária	pt		shop/funeral_directors	5
+furniture	en		shop/furniture	243
+furniture shop	en		shop/furniture	16
+fusion	en		cuisine=fusion	20
+fysiotherapeut	nl		healthcare/physiotherapist	10
+fähre	de		amenity/ferry_terminal	5
+führerscheinstelle	de		office/government|amenity/driving_school	4
+gafas	es	ES	shop/optician	12
+galerie d'art	fr		tourism/gallery|tourism/museum	10
+galería de arte	es		tourism/gallery|tourism/museum	3
+galleries for art	en		tourism/gallery	16
+gallery	en		tourism/gallery	4
+gaming cafe	en		amenity/internet_cafe	4
+gaming stores	en		shop/video_games	8
+garage	en		shop/car_repair	64
+garage	fr		shop/car_repair	33
+garden center	en	US	shop/garden_centre|shop/florist	21
+garden centre	en		shop/garden_centre|shop/florist	43
+garden nursery	en		shop/garden_centre	3
+gardens	en		leisure/garden	61
+garderie	fr		amenity/kindergarten	16
+garderie	fr	CA	amenity/kindergarten	16
+gartencenter	de		shop/garden_centre|shop/florist	15
+gas	en	US	amenity/fuel	94
+gas prices	en	US	amenity/fuel	3
+gas station	en		amenity/fuel	60
+gasolina	es		amenity/fuel	21
+gasolina	es	PE	amenity/fuel	21
+gasolina	pt		amenity/fuel	33
+gasolina	pt	PT	amenity/fuel	33
+gasolinera	es		amenity/fuel	10
+gasolinera	es	EC	amenity/fuel	10
+gasolinera	es	PR	amenity/fuel	10
+gasthaus	de		amenity/restaurant	18
+gasthaus	de	AT	amenity/restaurant	18
+gebrauchtwagen	de		shop/car/second_hand > shop/car	5
+geladeira	pt		shop/appliance	7
+gelateria	it		cuisine=gelato > cuisine=italian > amenity/ice_cream	23
+gelato	en		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	9
+gelato	it		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	13
+geldautomat	de		amenity/atm|amenity/bank	11
+gendarmerie	fr		amenity/police	7
+georgian	en		cuisine=georgian	14
+german	en		cuisine=german > cuisine=beer > amenity/biergarten	11
+german food	en		cuisine=german	7
+gesamtschule	de		amenity/school	4
+geschenkideen	de		shop/gift	4
+giapponese	it		cuisine=japanese	6
+gift shop	en		shop/gift	14
+gifts	en		shop/gift	4
+gimnasio	es		leisure/fitness_centre	134
+ginecologista	pt		amenity/doctors/gynaecology	6
+ginecólogo	es		amenity/doctors/gynaecology	7
+giocattoli	it		shop/toys	3
+gioielleria	it		shop/jewelry	4
+gioielli	it		shop/jewelry	5
+gitarre	de		shop/musical_instrument	5
+glace	fr		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	6
+glacier	fr		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	8
+glamping sites	en		tourism/camp_site	12
+glasses repair	en		shop/optician	3
+globos	es		shop/party	5
+gluten free	en		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	92
+gluten free	en	GB	cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	92
+gluten free	it		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	9
+glutenvrij	nl		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	3
+gnv	pt		amenity/fuel	3
+go kart	en		leisure/sports_centre/karting	77
+go kart	it		leisure/sports_centre/karting	4
+go kart racing	en		leisure/sports_centre/karting	44
+go karting	en		leisure/sports_centre/karting	5
+gofres	es		cuisine=waffle > cuisine=belgian > amenity/cafe	3
+goldankauf	de		shop/gold_buyer|shop/jewelry|shop/pawnbroker	6
+golf	en		leisure/golf_course	613
+golf	es		leisure/golf_course	27
+golf	fr		leisure/golf_course	21
+golf club	en		leisure/golf_course	14
+golf course	en		leisure/golf_course	181
+golfbaan	nl		leisure/golf_course	3
+golfplatz	de		leisure/golf_course	17
+gordijnen	nl		shop/household_linen	3
+gp	en		amenity/doctors/general > amenity/doctors	5
+gpl	it		amenity/fuel	8
+greek	en		cuisine=greek	54
+greek food	en		cuisine=greek	52
+greek restaurant	en		cuisine=greek	5
+green juice	en		cuisine=juice	3
+griechisches restaurant	de		cuisine=greek	16
+griego	es		cuisine=greek	3
+grieks restaurant	nl		cuisine=greek	4
+grocery	en		shop/supermarket|shop/convenience	250
+grocery store	en		shop/supermarket	638
+grundschule	de		amenity/school	34
+gráfica rápida	pt		shop/copyshop	3
+guardería infantil	es		amenity/kindergarten	21
+guardia medica	it		amenity/clinic|amenity/doctors|amenity/hospital	8
+guardia medica	it	IT	amenity/clinic|amenity/doctors	8
+guitar	en		shop/musical_instrument	42
+guitar lessons	en		amenity/music_school	5
+guitare	fr		shop/musical_instrument	3
+guitarra	es		shop/musical_instrument	4
+gun range	en		leisure/sports_centre/shooting	38
+gun shop	en		shop/weapons|shop/hunting	6
+gun stores	en		shop/weapons|shop/hunting	3
+gym	en		leisure/fitness_centre	378
+gym	es		leisure/fitness_centre	73
+gymnasium	de		amenity/school	8
+gynecologist	en		amenity/doctors/gynaecology	7
+gynäkologe	de		amenity/doctors/gynaecology	14
+gynécologue	fr		amenity/doctors/gynaecology	3
+gyro	en		cuisine=gyros > cuisine=greek > amenity/fast_food/kebab	8
+gyros	en		cuisine=gyros > cuisine=greek > amenity/fast_food/kebab	3
+gás	pt		shop/gas|amenity/fuel	11
+gâteau	fr		cuisine=cake > shop/bakery|shop/pastry	4
+gâteau d'anniversaire	fr		cuisine=cake > shop/bakery|shop/pastry	3
+gärtnerei	de		shop/garden_centre|shop/florist	7
+haarentfernung	de		shop/beauty	5
+hair braiding	en		shop/hairdresser	6
+hair salon	en		shop/hairdresser/barber > shop/hairdresser	378
+haircut	en		shop/hairdresser/barber > shop/hairdresser	82
+hairdresser	en		shop/hairdresser/barber > shop/hairdresser	46
+hairdressers	en		shop/hairdresser/barber > shop/hairdresser	12
+halal	en		cuisine=halal|diet:halal=only > diet:halal=yes	173
+halal	fr		cuisine=halal|diet:halal=only > diet:halal=yes	43
+halal food	en		cuisine=halal|diet:halal=only > diet:halal=yes	143
+hallenbad	de		leisure/sports_centre/swimming|leisure/swimming_pool	26
+hallenbad	de	CH	leisure/sports_centre/swimming|leisure/swimming_pool	26
+hamburger	en		cuisine=burger	122
+hamburger	it		cuisine=burger	4
+hamburgers	en		amenity/fast_food/burger|cuisine=burger	3
+hamburgueria	pt		cuisine=burger	43
+hamburguesa	es		cuisine=burger	9
+hamburguesas	es		cuisine=burger	63
+hamburguesería	es		cuisine=burger	19
+hambúrguer	pt		cuisine=burger	28
+hand car wash	en		amenity/car_wash	3
+hand pulled noodles	en		cuisine=noodle > cuisine=chinese	5
+handy reparatur	de		craft/electronics_repair|shop/mobile_phone	5
+happy hour	en		cuisine=cocktail > amenity/bar	63
+hardware	en		shop/hardware|shop/doityourself	11
+hardware	en	IN	shop/hardware|shop/doityourself	11
+hardware shop	en		shop/hardware|shop/doityourself	64
+hardware shop	en	GB	shop/hardware|shop/doityourself	64
+hardware shop	en	IN	shop/hardware|shop/doityourself	64
+hardware store	en		shop/hardware|shop/doityourself	35
+hausarzt	de		amenity/doctors/general > amenity/doctors	32
+hautarzt	de		amenity/doctors/dermatology	58
+hawaiian	en		cuisine=hawaiian	9
+headphones	en		shop/electronics	4
+health center	en		amenity/clinic	5
+health food	en		shop/health_food|shop/supermarket/organic > shop/supermarket	8
+health food shop	en		shop/supermarket/organic|shop/health_food	3
+heating and cooling services	en		craft/hvac	17
+heels	en		shop/shoes	3
+heladería	es		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	8
+helados	es		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	8
+herbolario	es		shop/supermarket/organic|shop/health_food	4
+herramientas	es		shop/hardware|shop/doityourself	18
+herrenfriseur	de		shop/hairdresser/barber	4
+heuriger	de	AT	cuisine=wine > craft/winery	4
+high school	en		amenity/school	44
+high tea	en		cuisine=tea > amenity/cafe/teahouse	3
+hindu temple	en		amenity/place_of_worship/hindu	13
+hofladen	de		shop/farm	10
+hojalatería	es	MX	shop/car_repair	4
+hookah lounge	en		amenity/hookah_lounge	29
+hopital	fr		amenity/hospital	37
+horse riding	en		leisure/horse_riding	15
+horse riding lessons	en		leisure/horse_riding	8
+horseback riding	en		leisure/horse_riding	9
+hospedaje	es		tourism/hotel|tourism/guest_house|tourism/hostel|tourism/apartment	12
+hospital	en		amenity/hospital	101
+hospital	es		amenity/hospital	24
+hospital	pt		amenity/hospital	26
+hostel	de		tourism/hostel	3
+hostel	en		tourism/hostel	3
+hostel	en	IN	tourism/hostel	3
+hostel	pt		tourism/hostel	7
+hot chocolate	en		amenity/cafe|shop/chocolate	9
+hot cocoa	en		amenity/cafe|shop/chocolate	5
+hot dog	en		cuisine=hot_dog > cuisine=sausage	19
+hot pot	en		cuisine=hotpot > cuisine=chinese	120
+hot springs	en		amenity/public_bath	53
+hot yoga	en		leisure/fitness_centre/yoga	30
+hotel	de		tourism/hotel	99
+hotel	en		tourism/hotel	646
+hotel	es		tourism/hotel	24
+hotel	fr		tourism/hotel	153
+hotel	it		tourism/hotel	51
+hotel	nl		tourism/hotel	14
+hotel	pt		tourism/hotel	57
+hoteles	es		tourism/hotel	985
+hotels	de		tourism/hotel	22
+hotels	nl		tourism/hotel	19
+hotpot	en		cuisine=hotpot > cuisine=chinese	15
+hotéis	pt		tourism/hotel	567
+house cleaning	en		craft/cleaning	6
+huisarts	nl		amenity/doctors/general > amenity/doctors	25
+hummus	en		cuisine=lebanese > cuisine=israeli > cuisine=palestinian > cuisine=syrian > cuisine=egyptian > cuisine=turkish	6
+hungarian	en		cuisine=hungarian	5
+huîtres	fr		cuisine=oysters > cuisine=seafood	7
+hypermarché	fr		shop/supermarket	34
+hähnchen	de		cuisine=chicken	4
+hôpital	fr		amenity/hospital	37
+hôtel	fr		tourism/hotel	153
+hôtels	fr		tourism/hotel	493
+hörgeräte	de		shop/hearing_aids	5
+hörgeräteakustiker	de		shop/hearing_aids	3
+ice cream	en		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	66
+ice cream shop	en		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	158
+ice hockey rink	en		leisure/ice_rink	4
+ice rink	en		leisure/ice_rink	4
+ice skating	en		leisure/ice_rink	15
+ice skating rink	en		leisure/ice_rink	52
+idraulico	it		craft/plumber	11
+iglesia	es		amenity/place_of_worship/christian	75
+igreja	pt		amenity/place_of_worship/christian	77
+iluminación	es		shop/lighting	5
+imax	en		amenity/cinema	3
+imbiss	de		amenity/fast_food	14
+immobilien	de		office/estate_agent	9
+immobilienmakler	de		office/estate_agent	16
+immobilier	fr		office/estate_agent	5
+imobiliária	pt		office/estate_agent	37
+imobiliária	pt	PT	office/estate_agent	37
+impression	fr		shop/copyshop	14
+impressão	pt		shop/copyshop	25
+imprimerie	fr		shop/copyshop	45
+imprimir	es		shop/copyshop	6
+improv	en		amenity/theatre > amenity/bar|amenity/nightclub	3
+indian	en		cuisine=indian	218
+indian food	en		cuisine=indian	314
+indian grocery	en		shop/supermarket > cuisine=indian	29
+indian restaurant	en		cuisine=indian	22
+indian sweets	en		shop/confectionery > cuisine=indian > cuisine=dessert	3
+indien	fr		cuisine=indian	9
+indisches restaurant	de		cuisine=indian	27
+indonesian	en		cuisine=indonesian	4
+indonesian food	en		cuisine=indonesian	4
+indonesisch	de		cuisine=indonesian	8
+indoor basketball court	en		leisure/fitness_centre|leisure/sports_centre	3
+indoor play	en		leisure/indoor_play	20
+indoor playground	en		leisure/indoor_play	4
+indoor pool	en		leisure/sports_centre/swimming|leisure/swimming_pool	3
+indoorspielplatz	de		leisure/indoor_play	3
+infrared sauna	en		leisure/sauna	3
+inmobiliaria	es		office/estate_agent	32
+inn	en		tourism/hotel	14
+instituto	es		amenity/school	4
+instrumentos musicais	pt		shop/musical_instrument	6
+instrumentos musicales	es		shop/musical_instrument	19
+instruments de musique	fr		shop/musical_instrument	5
+insurance	en		office/insurance	32
+internacional	es		cuisine=international	4
+internet	es		amenity/internet_cafe	4
+internet	es	PE	amenity/internet_cafe	4
+iphone repair	en		craft/electronics_repair|shop/mobile_phone	4
+italian	en		cuisine=italian	175
+italian food	en		cuisine=italian	262
+italian restaurant	en		cuisine=italian	11
+italien	fr		cuisine=italian	24
+izakaya	en		cuisine=izakaya > cuisine=japanese	14
+jackets	en		shop/clothes	4
+jamaican	en		cuisine=jamaican	18
+jamaican food	en		cuisine=jamaican	17
+japanese	en		cuisine=japanese	211
+japanese food	en		cuisine=japanese	156
+japanese restaurant	en		cuisine=japanese	31
+japanisches restaurant	de		cuisine=japanese	29
+japonais	fr		cuisine=japanese	73
+japonesa	es		cuisine=japanese	5
+japonés	es		cuisine=japanese	10
+japonês	pt		cuisine=japanese	11
+jardinerie	fr		shop/garden_centre|shop/florist	7
+jardín botánico	es		leisure/garden/botanical	6
+jardín de niños	es		amenity/kindergarten	3
+jazz clubs	en		amenity/events_venue > amenity/bar|amenity/nightclub|amenity/pub	6
+jeans	en		shop/clothes	10
+jerk chicken	en		cuisine=jamaican > cuisine=caribbean > amenity/restaurant/barbecue	10
+jeux de société	fr		shop/toys|shop/games	33
+jeux vidéo	fr		shop/video_games|shop/electronics	5
+jewellery	en		shop/jewelry	62
+jewellery repair	en		shop/jewelry	4
+jewelry	en		shop/jewelry	89
+jewelry repair	en		shop/jewelry	4
+joalheria	pt		shop/jewelry	6
+jogos	pt		shop/video_games|shop/electronics	7
+joias	pt		shop/jewelry	6
+joias	pt	PT	shop/jewelry	6
+jouets	fr		shop/toys	9
+joyas	es		shop/jewelry	28
+joyería	es		shop/jewelry	14
+juegos de mesa	es		shop/toys|shop/games	14
+jugendherberge	de		tourism/hostel	19
+jugos	es		cuisine=juice	5
+jugos	es	MX	cuisine=juice	5
+juguetería	es		shop/toys	4
+juguetes	es		shop/toys	18
+juice bar	en		cuisine=juice	16
+juwelier	de		shop/jewelry	8
+juwelier	nl		shop/jewelry	14
+kaffee	de		cuisine=coffee_shop > amenity/cafe	9
+kapper	nl		shop/hairdresser/barber > shop/hairdresser	14
+karaoke	en		amenity/karaoke_box|amenity/bar	41
+karaoke	es		amenity/karaoke_box|amenity/bar	10
+karaoke bar	en		amenity/karaoke_box|amenity/bar	62
+karaoké	fr		amenity/karaoke_box|amenity/bar	6
+karaokê	pt		amenity/karaoke_box|amenity/bar	6
+kart	pt		leisure/sports_centre/karting	4
+kartbahn	de		leisure/sports_centre/karting	24
+karting	es		leisure/sports_centre/karting	9
+karting	fr		leisure/sports_centre/karting	3
+kartódromo	pt		leisure/sports_centre/karting	3
+katsu curry	en		cuisine=tonkatsu > cuisine=japanese	7
+kayak rental	en		amenity/boat_rental	5
+kayaking	en		amenity/boat_rental	8
+kebab	en		cuisine=kebab > amenity/restaurant/turkish	34
+kebab	es		cuisine=kebab > amenity/restaurant/turkish	16
+kebab	fr		cuisine=kebab > amenity/restaurant/turkish	15
+kebab	it		cuisine=kebab > amenity/restaurant/turkish	7
+kebab shop	en		cuisine=kebab > amenity/restaurant/turkish	36
+kegelbahn	de		leisure/bowling_alley	7
+kennels	en		amenity/animal_boarding	6
+kerk	af		amenity/place_of_worship/christian	4
+kerk	nl		amenity/place_of_worship/christian	11
+key cutting	en		craft/key_cutter|shop/locksmith	19
+kfz werkstatt	de		shop/car_repair	15
+kickboks training	nl		leisure/sports_centre|leisure/fitness_centre	7
+kid friendly activities	en		leisure/playground|tourism/zoo|tourism/theme_park|tourism/aquarium	5
+kieferorthopäde	de		amenity/dentist	16
+kinderarzt	de		amenity/doctors/paediatrics	28
+kinderdagverblijf	nl		amenity/kindergarten	5
+kindergarten	de		amenity/kindergarten	8
+kindergarten	en		amenity/kindergarten	3
+kinderopvang	nl		amenity/childcare|amenity/kindergarten	5
+kindertagesstätte	de		amenity/kindergarten	7
+kino	de		amenity/cinema	111
+kiné	fr		healthcare/physiotherapist	12
+kinésithérapeute	fr		healthcare/physiotherapist	6
+kirche	de		amenity/place_of_worship/christian	72
+kita	de		amenity/kindergarten	3
+kitchenware	en		shop/variety_store|shop/houseware	12
+kleidung	de		shop/clothes	7
+klempner	de		craft/plumber	5
+kletterhalle	de		leisure/sports_centre/climbing	26
+klettern	de		leisure/sports_centre/climbing	3
+klinik	de		amenity/hospital	19
+kloster	de		amenity/monastery|amenity/place_of_worship/christian	5
+kneipe	de		cuisine=beer > amenity/pub|amenity/bar	37
+koffer	de		shop/bag	4
+kofferreparatur	de		craft/shoemaker|shop/shoe_repair > shop/bag	3
+koffie	af		cuisine=coffee_shop > amenity/cafe	3
+koffie	nl		cuisine=coffee_shop > amenity/cafe	6
+koffiebar	nl	BE	cuisine=coffee_shop > amenity/cafe	3
+konditorei	de		cuisine=cake > shop/bakery|shop/pastry	22
+korean	en		cuisine=korean	195
+korean barbecue	en		cuisine=korean > cuisine=barbecue	93
+korean bbq	en		cuisine=korean > cuisine=barbecue	68
+korean food	en		cuisine=korean	164
+korean fried chicken	en		cuisine=korean > cuisine=chicken	12
+korean restaurant	en		cuisine=korean	96
+koreanisches restaurant	de		cuisine=korean	16
+kosher	en		cuisine=kosher|diet:kosher=only > diet:kosher=yes > cuisine=jewish > shop/deli	31
+kosher food	en		cuisine=kosher|diet:kosher=only > diet:kosher=yes > cuisine=jewish > shop/deli	4
+kosmetikstudio	de		shop/beauty|shop/massage	6
+kostüm	de		shop/party	3
+krankenhaus	de		amenity/hospital	65
+kringloopwinkel	nl		shop/clothes/second_hand|shop/charity	6
+kuchen	de		cuisine=cake > shop/bakery|shop/pastry	17
+küche restaurant	de		amenity/restaurant	72
+la poste	fr		amenity/post_office	4
+laadpunten elektrische auto	nl		amenity/charging_station	9
+lab for blood testing	en		healthcare/laboratory	6
+labor	de		healthcare/laboratory	4
+laboratoire	fr		healthcare/laboratory	55
+laboratorio	es		healthcare/laboratory	24
+laboratorio analisi	it		healthcare/laboratory	6
+laboratorio clínico	es		healthcare/laboratory	8
+laboratory	en		healthcare/laboratory	17
+laboratório	pt		healthcare/laboratory	32
+ladestation	de		amenity/charging_station	76
+lagerraum	de		shop/storage_rental	3
+laksa	en		cuisine=laksa > cuisine=malaysian > cuisine=singaporean	5
+lamen	pt		cuisine=ramen > cuisine=japanese	12
+lampadari	it		shop/lighting	5
+lanchonete	pt		amenity/fast_food	41
+landscaping services	en		craft/gardener > shop/garden_centre	8
+language classes	en		amenity/language_school > amenity/school	7
+language school	en		amenity/language_school	7
+laptop repair	en		shop/computer|craft/electronics_repair	4
+laptop reparatie	nl		shop/computer|craft/electronics_repair	3
+laptops	en		shop/electronics	4
+lar de idosos	pt		amenity/social_facility/nursing_home|amenity/social_facility/day_care	4
+laser game	fr		leisure/pitch/paintball	5
+laser hair removal	en		shop/beauty	9
+laser tag	en		leisure/pitch/paintball	24
+lasertag	de		leisure/pitch/paintball	7
+lash lift	en		shop/beauty	3
+latin american	en		cuisine=latin_american	12
+latte	en		cuisine=coffee_shop > amenity/cafe	17
+laufschuhe	de		shop/shoes	7
+launderette	en	GB	shop/laundry/self_service > shop/laundry	15
+laundromat	en	US	shop/laundry/self_service > shop/laundry	102
+laundry	en		shop/laundry/self_service > shop/laundry	12
+laundry	en	IN	shop/laundry/self_service > shop/laundry	12
+laundry service	en		shop/laundry/self_service > shop/laundry	7
+lava rápido	pt		amenity/car_wash	18
+lavado de autos	es		amenity/car_wash	25
+lavado de autos	es	CL	amenity/car_wash	25
+lavado de autos	es	MX	amenity/car_wash	25
+lavado de coches	es	ES	amenity/car_wash	12
+lavage auto	fr		amenity/car_wash	18
+lavaggio auto	it		amenity/car_wash	11
+lavanderia	it		shop/laundry/self_service > shop/laundry	7
+lavanderia	pt		shop/laundry/self_service > shop/laundry	30
+lavandería	es		shop/laundry/self_service > shop/laundry	40
+lavandería	es	AR	shop/laundry/self_service > shop/laundry	40
+lave auto	fr		amenity/car_wash	4
+laverie automatique	fr		shop/laundry/self_service > shop/laundry	20
+lawyer	en		office/lawyer	19
+learn to drive	en		amenity/driving_school	3
+leather repair	en		craft/shoemaker|shop/shoe_repair > shop/bag	5
+lebanese	en		cuisine=lebanese	19
+lebanese food	en		cuisine=lebanese	20
+lebanese restaurant	en		cuisine=lebanese	5
+lebensmittel	de		shop/supermarket|shop/convenience	10
+legno	it		shop/trade|shop/doityourself	5
+lego	en		shop/toys|shop/games	4
+lencería	es		shop/clothes/underwear	5
+lencería	es	AR	shop/clothes/underwear	5
+lentes	es		shop/optician	13
+lentillas	es	ES	shop/optician	4
+libanais	fr		cuisine=lebanese	26
+libanés	es		cuisine=lebanese	3
+librairie	fr		shop/books	59
+library	en		amenity/library	96
+libreria	it		shop/books	21
+librería	es		shop/books	8
+librería	es	AR	shop/stationery|shop/books	8
+libri	it		shop/books	6
+libros	es		shop/books	43
+libros usados	es		shop/books	4
+licencias	es	MX	office/government	3
+liceo	it		amenity/school	8
+licores	es		shop/alcohol	4
+lido	it		natural/beach	7
+lieferdienst	de		amenity/fast_food|amenity/restaurant	6
+lieferservice	de		amenity/fast_food|amenity/restaurant	6
+lighthouse	en		man_made/lighthouse	5
+lighting	en		shop/lighting|shop/electrical > shop/doityourself	29
+lingerie	en		shop/clothes/underwear	6
+liquor	en		shop/alcohol	17
+liquor store	en		shop/alcohol	48
+liquor store	en	ZA	shop/alcohol	48
+literie	fr		shop/bed	15
+live music	en		amenity/events_venue > amenity/bar|amenity/nightclub|amenity/pub	59
+livraria	pt		shop/books	20
+livraria	pt	PT	shop/books	20
+livres	fr		shop/books	4
+livres d'occasion	fr		shop/books	6
+llantas	es		shop/tyres	39
+llantas	es	MX	shop/tyres	39
+llantera	es		shop/tyres	6
+llantera	es	MX	shop/tyres	6
+llaves	es		craft/key_cutter|shop/locksmith	10
+loaf	en		cuisine=bread > shop/bakery	3
+lobster roll	en		cuisine=seafood > cuisine=sandwich > cuisine=american	8
+locadora	pt		amenity/car_rental	17
+locale	it		amenity/bar	8
+locali notturni	it		amenity/bar|amenity/nightclub|amenity/cinema	5
+location de voiture	fr		amenity/car_rental	10
+location de vélos	fr		amenity/bicycle_rental	4
+location voiture	fr		amenity/car_rental	5
+locksmith	en		shop/locksmith	61
+locutorio	es	AR	amenity/internet_cafe	8
+lodge	en		tourism/hotel	9
+lodge	en	IN	tourism/hotel	9
+logement	fr		tourism/apartment|tourism/guest_house|tourism/hotel	19
+loja de animais	pt	PT	shop/pet	7
+loja de artesanato	pt		shop/craft|shop/art	3
+loja de brinquedos	pt		shop/toys	3
+loja de conveniência	pt		shop/convenience	4
+loja de eletrônicos	pt		shop/electronics|shop/computer	16
+loja de ferragens	pt		shop/hardware|shop/doityourself	11
+loja de ferragens	pt	PT	shop/hardware|shop/doityourself	11
+loja de instrumentos musicais	pt		shop/musical_instrument	3
+loja de móveis	pt		shop/furniture	10
+loja de produtos naturais	pt		shop/health_food|shop/supermarket/organic > shop/supermarket	3
+loja de roupas	pt		shop/clothes	24
+lotérica	pt		shop/lottery	7
+louer un vélo	fr		amenity/bicycle_rental|shop/bicycle	6
+louer une voiture	fr		amenity/car_rental	8
+lounge bar	en		amenity/bar	15
+luchthaven	nl		aeroway/aerodrome	7
+ludoteca	es		leisure/indoor_play	5
+lugares para almorzar	es		amenity/restaurant > amenity/fast_food	6
+lugares turísticos	es		tourism/attraction|tourism/museum|tourism/viewpoint	5
+luggage	en		shop/bag	21
+lumber	en	US	shop/trade|shop/doityourself	11
+lumber yard	en	US	shop/trade	14
+lunch	en		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	133
+lunch	nl		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+lunch places	en		amenity/restaurant > amenity/fast_food	41
+lunch spots	en		amenity/restaurant > amenity/fast_food	291
+lunettes	fr		shop/optician	3
+lycée	fr		amenity/school	39
+lámen	pt		cuisine=ramen > cuisine=japanese	12
+lámparas	es		shop/lighting	4
+légumes	fr		shop/greengrocer	7
+macarons	en		cuisine=macaron > cuisine=french > shop/pastry|shop/bakery	4
+macarrão	pt		cuisine=italian > cuisine=pasta	3
+macelleria	it		shop/butcher	28
+madeireira	pt		shop/trade|shop/doityourself	3
+madera	es		shop/trade|shop/doityourself	16
+maderería	es		shop/trade|shop/doityourself	4
+maderería	es	MX	shop/trade|shop/doityourself	4
+magasin alimentation asiatique	fr		shop/supermarket > shop/convenience	9
+magasin bio	fr		shop/supermarket/organic|shop/health_food	11
+magasin biologique	fr		shop/health_food|shop/supermarket/organic	6
+magasin d'antiquités	fr		shop/antiques > shop/second_hand	3
+magasin de bricolage	fr		shop/doityourself|shop/trade	8
+magasin de chaussures	fr		shop/shoes	14
+magasin de fleurs	fr		shop/florist > shop/gift	48
+magasin de fournitures de bureau	fr		shop/stationery	14
+magasin de fromage	fr		shop/cheese	15
+magasin de jeux vidéo	fr		shop/video_games|shop/electronics	3
+magasin de jouets	fr		shop/toys	8
+magasin de meubles	fr		shop/furniture	21
+magasin de musique	fr		shop/musical_instrument	6
+magasin de sport	fr		shop/sports	7
+magasin de vélos	fr		shop/bicycle|amenity/bicycle_repair_station	6
+maison d'hôtes	fr		tourism/guest_house	4
+maison de retraite	fr		amenity/social_facility/nursing_home|amenity/social_facility/day_care	16
+makelaar	nl		office/estate_agent	9
+makeup	en		shop/cosmetics|shop/beauty	7
+malas	pt		shop/bag	3
+malatang	en		cuisine=malatang > cuisine=chinese > amenity/restaurant/hotpot	7
+malaysian	en		cuisine=malaysian	16
+malaysian food	en		cuisine=malaysian	12
+maletas	es		shop/bag	9
+maletas	es	ES	shop/bag	9
+maletas	es	MX	shop/bag	9
+mall	en		shop/mall	60
+mandir	en	IN	amenity/place_of_worship/hindu	5
+manicura	es		shop/beauty/nails > shop/beauty	4
+manicura	es	ES	shop/beauty/nails > shop/beauty	4
+manicure	en		shop/beauty/nails > shop/beauty	88
+manucure	fr		shop/beauty/nails > shop/beauty	13
+maquillage	fr		shop/cosmetics|shop/beauty	6
+marihuana	es		shop/cannabis	4
+marijuana	en		shop/cannabis	8
+marina	en		leisure/marina	15
+marisco	es		cuisine=seafood	5
+mariscos	es		cuisine=seafood	64
+maroquinerie	fr		shop/bag	4
+masaje	es		shop/massage	17
+masajes	es		shop/massage	39
+massa	pt		cuisine=pasta	3
+massage	de		shop/massage	31
+massage	en		shop/massage	598
+massage	fr		shop/massage	33
+massage	nl		shop/massage	11
+massagem	pt		shop/massage	21
+massaggi	it		shop/massage	13
+massaggio	it		shop/massage	5
+matcha	en		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	101
+matelas	fr		shop/bed	7
+materassi	it		shop/bed	3
+materiais de construção	pt	PT	shop/trade	28
+material de construção	pt		shop/trade	27
+maternelle	fr		amenity/kindergarten	12
+matratzen	de		shop/bed	7
+mattress	en		shop/bed	43
+meat	en		shop/butcher	48
+meccanico	it		shop/car_repair	4
+mechanic	en		shop/car_repair	44
+mecánico	es		shop/car_repair	3
+medialunas	es	AR	cuisine=croissant > cuisine=french > shop/bakery	3
+medical spa	en		shop/beauty	8
+medical supplies	en		shop/medical_supply	6
+medico	it		amenity/doctors/general > amenity/doctors	14
+mediterranean	en		cuisine=mediterranean	68
+mediterránea	es		cuisine=mediterranean	3
+mens clothing	en		shop/clothes	24
+mens haircut	en		shop/hairdresser/barber	14
+mens suit	en		shop/clothes/suits > shop/clothes|shop/tailor	11
+mens suits	en		shop/clothes/suits	19
+menú	es	PE	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	13
+menú del día	es		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	11
+menú del día	es	CO	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	11
+mercado	es		amenity/marketplace	59
+mercado	es	GT	amenity/marketplace	59
+mercado	pt		shop/supermarket	30
+mercatino dell'usato	it		shop/second_hand|shop/charity	8
+mercato	it		amenity/marketplace	18
+mercearia	pt		shop/convenience|shop/supermarket	5
+merceria	it		shop/fabric	6
+mercerie	fr		shop/fabric	10
+metano	it		amenity/fuel	5
+metzgerei	de		shop/butcher	28
+meubles	fr		shop/furniture	13
+mexicain	fr		cuisine=mexican	10
+mexican	en		cuisine=mexican	105
+mexican food	en		cuisine=mexican	198
+mexicano	es		cuisine=mexican	17
+mexikanisch	de		cuisine=mexican	6
+mezquita	es		amenity/place_of_worship/muslim	5
+microbrasserie	fr		craft/brewery	7
+microondas	es		shop/appliance	5
+middle eastern	en		cuisine=middle_eastern	25
+middle eastern food	en		cuisine=arab > cuisine=middle_eastern	29
+middle school	en		amenity/school	5
+mietwagen	de		amenity/car_rental	8
+milkshakes	en		amenity/ice_cream|shop/ice_cream|amenity/fast_food/ice_cream	8
+mini golf	en		leisure/miniature_golf	41
+minigolf	de		leisure/miniature_golf	22
+mittagessen	de		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	5
+mittagsmenü	de		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	7
+mittagsmenü	de	AT	cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	7
+mittagstisch	de		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	3
+mobile phones	en		shop/mobile_phone > shop/electronics	4
+mobili	it		shop/furniture	15
+money exchange	en		amenity/bureau_de_change|amenity/bank	14
+money exchange services	en		amenity/bureau_de_change	10
+moqueca	pt	BR	cuisine=brazilian > amenity/restaurant/seafood	3
+moroccan	en		cuisine=moroccan	9
+moschea	it		amenity/place_of_worship/muslim	3
+moschee	de		amenity/place_of_worship/muslim	16
+moskee	af		amenity/place_of_worship/muslim	3
+moskee	nl		amenity/place_of_worship/muslim	3
+mosque	en		amenity/place_of_worship/muslim	33
+mosquée	fr		amenity/place_of_worship/muslim	34
+motel	en		tourism/motel	23
+motel	es		tourism/motel	4
+motel	pt		tourism/motel	26
+moto	it		shop/motorcycle	15
+motorbike	en		shop/motorcycle|shop/motorcycle_repair	20
+motorbike repair	en		shop/motorcycle_repair	12
+motorcycle repair	en		shop/motorcycle_repair	6
+motorcycle shop	en		shop/motorcycle|shop/motorcycle_repair	8
+motorcycles	en		shop/motorcycle|shop/motorcycle_repair	15
+motorräder	de		shop/motorcycle	3
+motos	es		shop/motorcycle	15
+motos	pt		shop/motorcycle	11
+moules frites	fr		cuisine=belgian > cuisine=seafood	3
+movers	en		office/moving_company	8
+movie	en		amenity/cinema	86
+movie theater	en		amenity/cinema	241
+movie theatre	en		amenity/cinema	22
+mri	en		amenity/doctors/radiology	6
+mudanzas	es		office/moving_company	5
+mueblería	es		shop/furniture	7
+muebles	es		shop/furniture	48
+mur d'escalade	fr		leisure/sports_centre/climbing	4
+musculation	fr		leisure/fitness_centre	16
+museo	es		tourism/museum	15
+museo	it		tourism/museum	11
+museum	de		tourism/museum	25
+museum	en		tourism/museum	190
+museum	nl		tourism/museum	3
+music shop	en		shop/musical_instrument	10
+music venue	en		amenity/events_venue > amenity/bar|amenity/nightclub|amenity/pub	9
+musical instruments	en		shop/musical_instrument	5
+musikgeschäft	de		shop/musical_instrument	8
+musée	fr		tourism/museum	61
+muziekwinkel	nl		shop/musical_instrument	10
+médecin	fr		amenity/doctors/general > amenity/doctors	42
+médiathèque	fr		amenity/library	17
+médico	es		amenity/doctors/general > amenity/doctors	32
+médico	pt		amenity/doctors/general > amenity/doctors	31
+móveis	pt		shop/furniture	56
+móveis	pt	PT	shop/furniture	56
+möbel	de		shop/furniture	13
+möbelhaus	de		shop/furniture	5
+música ao vivo	pt		amenity/bar|amenity/theatre	9
+música en vivo	es		amenity/bar|amenity/theatre	7
+nadar	es		leisure/sports_centre/swimming|leisure/swimming_pool	4
+nagelstudio	de		shop/beauty/nails > shop/beauty	12
+nail salon	en		shop/beauty/nails > shop/beauty	146
+natação	pt		leisure/sports_centre/swimming|leisure/swimming_pool	6
+natação	pt	PT	leisure/sports_centre/swimming|leisure/swimming_pool	6
+national parks	en		leisure/nature_reserve > leisure/park	14
+naturopathic doctor	en		healthcare/alternative	8
+negozio di alimentari	it		shop/supermarket|shop/convenience	12
+negozio di biciclette	it		shop/bicycle|amenity/bicycle_repair_station	9
+negozio di fiori	it		shop/florist > shop/gift	22
+negozio di giocattoli	it		shop/toys	6
+nepalese	en		cuisine=nepalese	6
+nepali food	en		cuisine=nepalese	4
+neumáticos	es		shop/tyres	28
+neumáticos	es	AR	shop/tyres	28
+neumáticos	es	CL	shop/tyres	28
+neumáticos	es	ES	shop/tyres	28
+nightclub	en		amenity/nightclub	72
+nightlife	en		amenity/bar|amenity/nightclub|amenity/cinema	3
+nihari	en		cuisine=pakistani	3
+noleggio auto	it		amenity/car_rental	12
+noodle	en		cuisine=noodle > amenity/restaurant/chinese	121
+noodles	en		cuisine=noodle > amenity/restaurant/chinese	30
+notaire	fr		office/notary	5
+notar	de		office/notary	9
+notario	es		office/notary	15
+notario público	es		office/notary	4
+notary	en		office/notary	9
+notary public	en		office/notary	33
+notaría	es		office/notary	34
+notaufnahme	de		amenity/hospital	4
+novias	es		shop/clothes/wedding	3
+nudeln	de		cuisine=noodle > amenity/restaurant/chinese	3
+nursery garden plants	en		shop/garden_centre	8
+occhiali	it		shop/optician	10
+oculista	it		amenity/doctors/ophthalmology	3
+off licence	en	GB	shop/alcohol	14
+off licence	en	IE	shop/alcohol	14
+office supplies	en		shop/stationery	24
+officina	it		shop/car_repair	68
+oficina	pt		shop/car_repair	39
+oficina	pt	PT	shop/car_repair	39
+oficina de correos	es		amenity/post_office	10
+oficina mecânica	pt		shop/car_repair	27
+oil change	en		shop/car_repair	59
+onde tomar café da manhã	pt		amenity/cafe|shop/bakery	9
+ontbijt	nl		cuisine=breakfast > amenity/cafe	15
+open 24 hours	en		shop/convenience|shop/supermarket	31
+open mic	en		amenity/theatre > amenity/bar|amenity/nightclub	4
+ophtalmologue	fr		amenity/doctors/ophthalmology	4
+ophthalmologist	en		amenity/doctors/ophthalmology	5
+optician	en		shop/optician	22
+opticians	en		shop/optician	24
+opticien	fr		shop/optician	15
+optiker	de		shop/optician	35
+organic	en		shop/supermarket/organic|shop/health_food	20
+organic food	en		shop/supermarket/organic|shop/health_food	7
+oriental	en		cuisine=oriental	3
+oriental	es		cuisine=oriental	5
+oro	it		shop/jewelry	4
+orthodontist	en		amenity/dentist	26
+orthodontiste	fr		amenity/dentist	3
+ospedale	it		amenity/hospital	44
+ostello	it		tourism/hostel	7
+ottico	it		shop/optician	4
+outils	fr		shop/hardware|shop/doityourself	4
+outlet	de		shop/mall	6
+outlet	en		shop/mall	80
+outlet	it		shop/mall	5
+outlet stores	en		shop/mall	10
+oyster bar	en		cuisine=oysters > cuisine=seafood	3
+oysters	en		cuisine=oysters > cuisine=seafood	35
+package	en		amenity/post_office|amenity/parcel_locker	4
+pad thai	en		cuisine=thai	5
+padaria	pt		shop/bakery	160
+paella	es		cuisine=spanish > cuisine=paella	42
+pain	fr		cuisine=bread > shop/bakery	5
+paint store	en		shop/paint	6
+paintball	en		leisure/pitch/paintball	26
+paketshop	de		amenity/post_office|amenity/parcel_locker	6
+pakistani	en		cuisine=pakistani	17
+pakistani food	en		cuisine=pakistani	4
+palestra	it		leisure/fitness_centre	85
+pan	es		cuisine=bread > shop/bakery	10
+panadería	es	MX	cuisine=mexican > shop/bakery	111
+pancake	en		cuisine=pancake > amenity/cafe	10
+pancake	it		cuisine=pancake > amenity/cafe	3
+pancakes	en		cuisine=pancake > amenity/cafe	22
+panetteria	it		shop/bakery	20
+panificio	it		cuisine=bread > shop/bakery	10
+panini	it		cuisine=sandwich > shop/deli	7
+paninoteca	it		cuisine=sandwich > shop/deli	3
+papelaria	pt		shop/stationery	71
+papelería	es		shop/stationery	131
+papelería	es	MX	shop/stationery|shop/copyshop	131
+papelería	es	UY	shop/stationery	131
+paquetería	es		amenity/post_office|amenity/parcel_locker	18
+parafusos	pt		shop/hardware|shop/doityourself	12
+parapharmacie	fr		amenity/pharmacy	6
+parc	fr		leisure/park	52
+parc aquatique	fr		leisure/water_park	9
+parcheggi	it		amenity/parking	57
+parcheggio	it		amenity/parking	201
+parco	it		leisure/park	16
+parco acquatico	it		leisure/water_park	11
+parco giochi	it		leisure/playground	3
+park	de		leisure/park	4
+park and ride	de		amenity/parking	4
+park and ride	en		amenity/parking	34
+parkeergarage	nl		amenity/parking	6
+parkeerplaats	nl		amenity/parking	11
+parkeren	nl		amenity/parking	53
+parkhaus	de		amenity/parking	118
+parking	en		amenity/parking	383
+parking	es		amenity/parking	26
+parking	fr		amenity/parking	22
+parking garage	en		amenity/parking	8
+parking lot	en		amenity/parking	292
+parkplatz	de		amenity/parking	239
+parkplatz	de	CH	amenity/parking	239
+parks national	en		leisure/nature_reserve > leisure/park	7
+parque	pt		leisure/park	21
+parque acuático	es		leisure/water_park	12
+parque aquático	pt		leisure/water_park	13
+parque para perros	es		leisure/dog_park|leisure/park	4
+parrilla	es		cuisine=steak_house > amenity/restaurant/steakhouse|amenity/restaurant/barbecue	12
+parrillada	es		cuisine=barbecue	4
+parrucchiere	it		shop/hairdresser/barber > shop/hairdresser	36
+paróquia	pt		amenity/place_of_worship/christian	15
+passbild	de		shop/photo|amenity/photo_booth	9
+passbilder	de		shop/photo|amenity/photo_booth	5
+passfoto	de		shop/photo|amenity/photo_booth	4
+passport office	en		office/government|amenity/townhall	11
+passport photo	en		shop/photo|amenity/photo_booth	62
+pasta	en		cuisine=italian > cuisine=pasta	79
+pasta	es		cuisine=italian > cuisine=pasta	8
+pasta	it		cuisine=pasta	6
+pastelería	es		cuisine=cake > shop/bakery|shop/pastry	50
+pasteles	es		cuisine=cake > shop/bakery|shop/pastry	8
+pasticceria	it		cuisine=cake > shop/bakery|shop/pastry	69
+pastries	en		shop/pastry|shop/bakery	24
+pastry	en		shop/pastry|shop/bakery	19
+patente	it		amenity/driving_school	4
+patinoire	fr		leisure/ice_rink	23
+patinoire	fr	CA	leisure/ice_rink	23
+patties	en	JM	cuisine=jamaican > shop/bakery	4
+pawn shop	en		shop/pawnbroker	15
+pc repair	en		shop/computer|craft/electronics_repair	11
+pediatra	es		amenity/doctors/paediatrics	4
+pediatra	pt		amenity/doctors/paediatrics	4
+pediatrician	en		amenity/doctors/paediatrics	8
+pedicura	es		shop/beauty/nails > shop/beauty	4
+pedicura	es	ES	shop/beauty/nails > shop/beauty	4
+pedicure	en		shop/beauty/nails > shop/beauty	84
+peixaria	pt		shop/seafood	13
+peking duck	en		cuisine=peking_duck > cuisine=chinese	5
+peluquería	es		shop/hairdresser/barber > shop/hairdresser	200
+peluquería	es	CO	shop/hairdresser/barber > shop/hairdresser	200
+peluquería	es	MX	shop/hairdresser/barber > shop/hairdresser	200
+pens	en		shop/stationery	3
+pension	de		tourism/guest_house	5
+persian	en		cuisine=persian	15
+persian food	en		cuisine=persian	5
+persian restaurant	en		cuisine=persian	6
+persisches restaurant	de		cuisine=persian	3
+personal trainer	en		leisure/fitness_centre	7
+peruano	es		cuisine=peruvian	8
+peruvian	en		cuisine=peruvian	12
+peruvian food	en		cuisine=peruvian	14
+pescadería	es		shop/seafood	3
+pescado	es		shop/seafood	22
+pesce	it		cuisine=seafood	22
+pesi	it		leisure/fitness_centre	3
+pestañas	es		shop/beauty	3
+pet food	en		shop/pet	4
+pet grooming	en		shop/pet_grooming	41
+pet shelter	en		amenity/animal_shelter	13
+pet shop	en		shop/pet	54
+pet shop	pt		shop/pet	6
+pet supplies	en		shop/pet	10
+petit déjeuner	fr		cuisine=breakfast > amenity/cafe	7
+petit déjeuner	fr	BE	cuisine=breakfast > amenity/cafe	7
+petit-déjeuner	fr		cuisine=breakfast > amenity/cafe	7
+petrol	en		amenity/fuel	13
+petrol station	en		amenity/fuel	51
+pflanzen	de		shop/garden_centre|shop/florist	7
+pflegeheim	de		amenity/social_facility/nursing_home|amenity/social_facility/day_care	18
+pharmacie	fr		amenity/pharmacy	158
+pharmacie de garde	fr		amenity/pharmacy	3
+pharmacy	en		amenity/pharmacy	123
+pho	en		cuisine=vietnamese > cuisine=noodle	172
+pho	fr		cuisine=vietnamese > cuisine=noodle	3
+phone case	en		shop/mobile_phone_accessories|shop/mobile_phone	3
+phone repair	en		craft/electronics_repair|shop/mobile_phone	49
+phone shop	en		shop/mobile_phone	4
+phone store	en		shop/mobile_phone > shop/electronics	15
+photo booth	en		shop/photo|amenity/photo_booth	17
+photocopie	fr		shop/copyshop	6
+photos d'identité	fr		shop/photo|amenity/photo_booth	3
+physical therapist	en	US	healthcare/physiotherapist	30
+physical therapy	en	US	healthcare/physiotherapist	65
+physiotherapie	de		healthcare/physiotherapist	23
+physiotherapist	en		healthcare/physiotherapist	13
+physiotherapy	en		healthcare/physiotherapist	64
+piadina	it		cuisine=piadina > cuisine=italian > amenity/fast_food/sandwich	9
+piadineria	it		cuisine=piadina > cuisine=italian > amenity/fast_food/sandwich	8
+piano	en		shop/musical_instrument	15
+piante	it		shop/garden_centre|shop/florist	7
+picanha	pt		cuisine=steak_house > amenity/restaurant/steakhouse	3
+picnic	en		tourism/picnic_site|leisure/park	9
+picnic spots	en		leisure/park|leisure/playground	11
+picture frames	en		shop/frame > shop/art	3
+picture framing	en		shop/frame > shop/art	13
+pie	en		cuisine=pie > cuisine=australian > cuisine=british > shop/bakery	15
+pie shop	en		cuisine=pie > cuisine=australian > cuisine=british > shop/bakery	13
+piercing	en		shop/piercing|shop/tattoo	15
+pilates	en		leisure/fitness_centre/yoga	85
+pilates	es		leisure/fitness_centre/yoga	6
+pilates	pt		leisure/fitness_centre/yoga	7
+pinautomaat	nl		amenity/atm|amenity/bank	3
+pinball	en		leisure/amusement_arcade	5
+pinto	es	CR	cuisine=costa_rican > cuisine=nicaraguan	5
+pintxos	es		cuisine=tapas > cuisine=spanish > amenity/bar	6
+piscina	es		leisure/sports_centre/swimming|leisure/swimming_pool	76
+piscina	it		leisure/sports_centre/swimming|leisure/swimming_pool	32
+piscina	pt		leisure/sports_centre/swimming|leisure/swimming_pool	11
+piscine	fr		leisure/sports_centre/swimming|leisure/swimming_pool	162
+piscine municipale	fr		leisure/sports_centre/swimming|leisure/swimming_pool	3
+pizza	de		cuisine=pizza	27
+pizza	en		cuisine=pizza	502
+pizza	es		cuisine=pizza	23
+pizza	fr		cuisine=pizza	10
+pizza	it		cuisine=pizza	52
+pizza	pt		cuisine=pizza	50
+pizza al taglio	it		cuisine=pizza	4
+pizza delivery	en		cuisine=pizza	13
+pizza place	en		cuisine=pizza	216
+pizzaria	pt		cuisine=pizza	73
+pizzeria	de		cuisine=pizza	6
+pizzeria	fr		cuisine=pizza	33
+pizzeria	it		cuisine=pizza	45
+pizzería	es		cuisine=pizza	31
+pièces auto	fr		shop/car_parts	3
+pièces détachées	fr		shop/car_parts	3
+place to eat	en		amenity/restaurant > amenity/fast_food	4
+places to eat	en		amenity/restaurant	4800
+places to stay	en		tourism/hotel|tourism/guest_house	34
+places to visit	en		tourism/attraction|tourism/museum|tourism/viewpoint	9
+plage	fr		natural/beach	45
+plant based	en		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	96
+plant nursery	en		shop/garden_centre|shop/florist	73
+plant shop	en		shop/garden_centre	7
+plantas	es		shop/garden_centre|shop/florist	13
+plantes	fr		shop/garden_centre|shop/florist	4
+plants	en		shop/garden_centre|shop/florist	46
+plats à emporter	fr		amenity/fast_food|amenity/restaurant	15
+playa	es		natural/beach	40
+playas	es		natural/beach	20
+playground	en		leisure/playground	45
+plaza comercial	es		shop/mall	13
+plombier	fr		craft/plumber	30
+plomero	es		craft/plumber	8
+plomero	es	CO	craft/plumber	8
+plongée	fr		amenity/dive_centre|shop/scuba_diving	4
+plumber	en		craft/plumber	21
+plywood	en		shop/trade|shop/doityourself	5
+plywood	en	US	shop/trade|shop/doityourself	5
+pneu	fr		shop/tyres	5
+pneu	pt		shop/tyres	4
+pneumatici	it		shop/tyres	17
+pneus	fr		shop/tyres	12
+pneus	pt		shop/tyres	32
+pneus	pt	PT	shop/tyres	32
+point relais	fr		amenity/post_office|amenity/parcel_locker	3
+poisson	fr		shop/seafood	15
+poissonnerie	fr		shop/seafood	12
+poke	en		cuisine=poke > cuisine=hawaiian	4
+poke	it		cuisine=poke > cuisine=hawaiian	4
+poke	pt		cuisine=poke > cuisine=hawaiian	3
+poke bowl	en		cuisine=poke > cuisine=hawaiian	72
+poker	en		amenity/casino	7
+pokè	it		cuisine=poke > cuisine=hawaiian	4
+poliambulatorio	it		amenity/clinic	6
+police	fr		amenity/police	8
+police department	en		amenity/police	13
+police station	en		amenity/police	31
+police station	en	JM	amenity/police	31
+policía	es		amenity/police	23
+polideportivo	es		leisure/sports_centre	5
+polizei	de		amenity/police	6
+polizeiwache	de		amenity/police	10
+polizia	it		amenity/police	13
+pollería	es	PE	cuisine=chicken	4
+pollo	es		cuisine=chicken > cuisine=fried_chicken	34
+pollo a la brasa	es	PE	cuisine=chicken	6
+pollo asado	es		cuisine=chicken	16
+pollo frito	es		cuisine=chicken > cuisine=fried_chicken	3
+polícia	pt		amenity/police	28
+pontos turísticos	pt		tourism/attraction|tourism/museum|tourism/viewpoint	14
+pool	en		leisure/sports_centre/swimming|leisure/swimming_pool	67
+pool hall	en		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	5
+pool table	en		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	9
+popcorn	en		cuisine=popcorn	4
+portuguese	en		cuisine=portuguese	23
+post office	en		amenity/post_office|amenity/parcel_locker	50
+posta	it		amenity/post_office	3
+postal service	en		amenity/post_office	195
+poste	fr		amenity/post_office	9
+poste de police	fr		amenity/police	3
+postfiliale	de		amenity/post_office	7
+posto	pt		amenity/fuel	19
+posto de gasolina	pt		amenity/fuel	18
+posto de saúde	pt		amenity/clinic	9
+postres	es		shop/pastry|amenity/ice_cream|amenity/cafe	3
+potato	en		cuisine=potato	6
+pottery classes	en		craft/pottery > shop/craft|amenity/arts_centre	12
+pottery painting	en		craft/pottery > shop/craft|amenity/arts_centre	7
+pottery studio	en		craft/pottery > shop/craft|amenity/arts_centre	5
+poulet	fr		cuisine=chicken > cuisine=fried_chicken	30
+poulet frit	fr		cuisine=chicken > cuisine=fried_chicken	6
+poutine	en		cuisine=poutine > cuisine=canadian	7
+poutine	fr		cuisine=poutine > cuisine=canadian	20
+pozole	es	MX	cuisine=mexican	9
+pranzo	it		cuisine=lunch > amenity/restaurant|amenity/cafe|amenity/fast_food	11
+preparatoria	es		amenity/school	17
+preschool	en		amenity/kindergarten	10
+prescription glasses	en		shop/optician|healthcare/optometrist	8
+pressing	fr		shop/dry_cleaning	6
+pretzel	en		cuisine=pretzel > shop/bakery	4
+primary school	en		amenity/school	37
+print shop	en		shop/copyshop	57
+print shop near me	en		shop/copyshop	4
+printing	en		shop/copyshop	156
+printing shop	en		shop/copyshop	3
+prise de sang	fr		healthcare/laboratory	3
+private schools	en		amenity/school	15
+productos naturales	es		shop/health_food|shop/supermarket/organic > shop/supermarket	20
+pronto socorro	pt		amenity/hospital	6
+prothésiste ongulaire	fr		shop/beauty/nails > shop/beauty	3
+psicologo	it		healthcare/psychotherapist	3
+psicóloga	es		healthcare/psychotherapist	4
+psicólogo	es		healthcare/psychotherapist	13
+psicólogo	pt		healthcare/psychotherapist	4
+psychologe	de		healthcare/psychotherapist	3
+psychologue	fr		healthcare/psychotherapist	9
+psycholoog	nl		healthcare/psychotherapist	4
+psychotherapeut	de		healthcare/psychotherapist	8
+pub	en		amenity/pub	100
+pub	fr		amenity/pub	6
+pub	it		amenity/pub	25
+public library	en		amenity/library	330
+public schools	en		amenity/school	4
+public swimming pool	en		leisure/swimming_pool|leisure/sports_centre/swimming	3
+pubs en bars	nl		amenity/bar|amenity/pub|amenity/restaurant	7
+pulque	es	MX	cuisine=mexican > amenity/bar	3
+pulquería	es	MX	cuisine=mexican > amenity/bar	3
+pumpkin patch	en		shop/farm	11
+puncture repair	en		shop/tyres|shop/car_repair	3
+pupusas	es		cuisine=salvadoran	6
+pupusería	es		cuisine=salvadoran	3
+puros	es		shop/tobacco|shop/kiosk	4
+pâtisserie	fr		cuisine=cake > shop/bakery|shop/pastry	80
+pão	pt		cuisine=bread > shop/bakery	5
+pão	pt	PT	cuisine=bread > shop/bakery	5
+pépinière	fr		shop/garden_centre|shop/florist	9
+queso	es		shop/cheese|shop/supermarket	12
+quesos	es		shop/cheese|shop/supermarket	6
+questura	it		amenity/police	4
+quick service restaurants	en		amenity/fast_food > amenity/restaurant	118
+quincaillerie	fr		shop/hardware|shop/doityourself	14
+raclette	fr		cuisine=swiss > cuisine=french	8
+radiologie	fr		amenity/doctors/radiology	13
+railway station	en		public_transport/station_train > railway/station	48
+raio x	pt		amenity/doctors/radiology	6
+ramen	de		cuisine=ramen > cuisine=japanese	11
+ramen	en		cuisine=ramen > cuisine=japanese	317
+ramen	es		cuisine=ramen > cuisine=japanese	14
+ramen	fr		cuisine=ramen > cuisine=japanese	10
+ramen	it		cuisine=ramen > cuisine=japanese	11
+ração	pt		shop/pet	7
+ração	pt	PT	shop/pet	7
+real ale	en		cuisine=beer > amenity/pub/microbrewery|amenity/bar	3
+real estate	en		office/estate_agent	25
+real estate agent	en	US	office/estate_agent	9
+realschule	de		amenity/school	3
+recambios	es	ES	shop/car_parts	3
+rechtsanwalt	de		office/lawyer	11
+record shop	en		shop/music	49
+record store	en		shop/music	10
+record stores	en		shop/music	3
+recreational vehicle park	en		tourism/caravan_site > tourism/camp_site	36
+recreational vehicle parks	en		tourism/caravan_site	6
+recycling	en		amenity/recycling_centre|amenity/recycling	27
+recycling center	en	US	amenity/recycling_centre|amenity/recycling	11
+recycling centre	en		amenity/recycling_centre|amenity/recycling	7
+recycling centre	en	GB	amenity/recycling_centre|amenity/recycling	7
+recyclinghof	de		amenity/recycling_centre|amenity/recycling	6
+refaccionaria	es	MX	shop/car_parts	4
+refacciones	es	MX	shop/car_parts	47
+refugio de animales	es		amenity/animal_shelter	4
+regalos	es		shop/gift	14
+registro civil	es		office/government/register_office	20
+reifen	de		shop/tyres	4
+reifenwechsel	de		shop/tyres	9
+reinigung	de		shop/dry_cleaning	5
+reisebüro	de		shop/travel_agency	6
+relojoaria	pt		shop/watches|shop/jewelry	8
+rent a boat	en		amenity/boat_rental	12
+rent a van	en		shop/rental|amenity/car_rental	3
+renta de autos	es		amenity/car_rental	5
+reparación de bicicletas	es		shop/bicycle|amenity/bicycle_repair_station	8
+reparación de calzado	es		craft/shoemaker|shop/shoe_repair	3
+reparación de computadoras	es		shop/computer|craft/electronics_repair	4
+reparación de móviles	es	ES	craft/electronics_repair|shop/mobile_phone	4
+reparación de zapatos	es		craft/shoemaker|shop/shoe_repair	7
+reprografía	es	ES	shop/copyshop	3
+reprographie	fr		shop/copyshop	4
+repuestos	es		shop/car_parts	29
+rer	fr		railway/station|public_transport/station_subway	3
+resort	en		leisure/resort|tourism/hotel	80
+ressonância	pt		amenity/doctors/radiology	3
+restaurant	af		amenity/restaurant	12
+restaurant	ca		amenity/restaurant	13
+restaurant	de		amenity/restaurant	443
+restaurant	en		amenity/restaurant	3238
+restaurant	fr		amenity/restaurant	646
+restaurant	nl		amenity/restaurant	45
+restaurant casher	fr		cuisine=kosher|diet:kosher=only > diet:kosher=yes > cuisine=jewish > shop/deli	3
+restaurant gastronomique	fr		cuisine=fine_dining	16
+restaurant thaïlandais	fr		cuisine=thai	4
+restaurant végétarien	fr		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	18
+restaurante	es		amenity/restaurant	481
+restaurante	pt		amenity/restaurant	271
+restaurante chino	es		cuisine=chinese	25
+restaurante de comida	es		amenity/restaurant	15
+restaurante italiano	es		cuisine=italian	4
+restaurante italiano	pt		cuisine=italian	5
+restaurante japonés	es		cuisine=japanese	31
+restaurante tailandés	es		cuisine=thai	5
+restaurante vegano	es		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	7
+restaurante vegetariano	es		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	6
+restaurante vegetariano	pt		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	5
+restaurants	fr		amenity/restaurant	291
+restauration rapide	fr		amenity/fast_food	6
+resto	fr		amenity/restaurant	7
+ribs	en		cuisine=barbecue	6
+ricambi auto	it		shop/car_parts	6
+rijschool	nl		amenity/driving_school	9
+riparazione cellulari	it		craft/electronics_repair|shop/mobile_phone	4
+riparazione computer	it		shop/computer|craft/electronics_repair	8
+riparazione scarpe	it		craft/shoemaker|shop/shoe_repair	3
+riparazione telefoni	it		craft/electronics_repair|shop/mobile_phone	10
+risotto	it		cuisine=italian	3
+ristorante	it		amenity/restaurant	279
+ristorante cinese	it		cuisine=chinese	20
+ristorante di pesce	it		cuisine=seafood	10
+ristorante giapponese	it		cuisine=japanese	8
+ristorante indiano	it		cuisine=indian	5
+ristorante messicano	it		cuisine=mexican	6
+ristorante thailandese	it		cuisine=thai	3
+ristorante vegetariano	it		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	3
+ristoranti	it		amenity/restaurant	540
+roast dinner	en	GB	cuisine=british > amenity/pub	30
+robe de mariée	fr		shop/clothes/wedding	4
+rock climbing	en		leisure/sports_centre/climbing	104
+rodoviária	pt		amenity/bus_station	15
+rodízio	pt		cuisine=buffet	42
+romanian	en		cuisine=romanian	4
+romantic dinner	en		amenity/restaurant|amenity/bar|amenity/cinema	7
+roof repair	en		craft/roofer	13
+rooftop	en		amenity/bar	51
+rooftop bar	en		cuisine=cocktail > amenity/bar	15
+root canal	en		amenity/dentist	4
+ropa	es		shop/clothes	95
+ropa deportiva	es		shop/sports	4
+ropa interior	es		shop/clothes/underwear	3
+roses	en		shop/florist	3
+roti	en		cuisine=caribbean > cuisine=indian > cuisine=surinamese > cuisine=malaysian > cuisine=trinidadian	6
+roupa	pt		shop/clothes	11
+roupas	pt		shop/clothes	29
+rugs	en		shop/carpet	5
+ruine	de		historic/ruins|historic/archaeological_site	3
+ruins	en		historic/ruins|historic/archaeological_site	3
+running gear	en		shop/sports	9
+running shoes	en		shop/shoes	11
+russian food	en		cuisine=russian	4
+râmen	fr		cuisine=ramen > cuisine=japanese	10
+réparation chaussures	fr		craft/shoemaker|shop/shoe_repair	14
+réparation ordinateur	fr		shop/computer|craft/electronics_repair	5
+réparation pneu	fr		shop/tyres|shop/car_repair	8
+réparation téléphone	fr		craft/electronics_repair|shop/mobile_phone	12
+réparation vélo	fr		shop/bicycle|amenity/bicycle_repair_station	8
+rôtisserie	fr		cuisine=chicken	3
+sablés	fr		cuisine=cookie > shop/bakery|shop/pastry	3
+sake	en		cuisine=japanese > cuisine=sake > amenity/bar|shop/alcohol	7
+sala giochi	it		leisure/amusement_arcade	6
+salad	en		cuisine=salad	73
+salgados	pt	BR	cuisine=brazilian > shop/bakery	10
+salle de billard	fr		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	19
+salle de musculation	fr		leisure/fitness_centre	9
+salle de sport	fr		leisure/fitness_centre	45
+salon de coiffure	fr		shop/hairdresser/barber > shop/hairdresser	193
+salon de tatouage	fr		shop/tattoo	5
+salon de thé	fr		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	19
+salsa	es		amenity/dancing_school|leisure/dance	11
+salumi	it		shop/deli	3
+salão	pt		shop/hairdresser	39
+salão de beleza	pt		shop/hairdresser/barber > shop/hairdresser	40
+salón de belleza	es	CO	shop/hairdresser/barber > shop/hairdresser	50
+samosa	en		cuisine=indian > cuisine=pakistani > cuisine=somali > cuisine=kenyan	5
+samosas	en		cuisine=indian > cuisine=pakistani > cuisine=somali > cuisine=kenyan	3
+sanduíche	pt		cuisine=sandwich > shop/deli	5
+sandwich	en		cuisine=sandwich > shop/deli	273
+sandwich	fr		cuisine=sandwich > shop/deli	6
+sandwiches	en		cuisine=sandwich > shop/deli	4
+sanitätshaus	de		shop/medical_supply	19
+sans gluten	fr		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	8
+sapatos	pt		shop/shoes	6
+sapatos	pt	PT	shop/shoes	6
+sausage	en		cuisine=sausage	5
+scarpe	it		shop/shoes	20
+schawarma	de		cuisine=shawarma > cuisine=kebab > cuisine=arab	3
+schietbaan	nl		leisure/sports_centre/shooting	4
+schloss	de		historic/castle	4
+schlüsseldienst	de		craft/key_cutter|shop/locksmith	18
+schnellimbiss	de		amenity/fast_food	45
+schnellladestation	de		amenity/charging_station	3
+schnitzel	de		cuisine=german > cuisine=austrian	25
+schoenen	nl		shop/shoes	12
+schoenenwinkel	nl		shop/shoes	3
+schokolade	de		shop/chocolate|cuisine=chocolate > shop/confectionery	4
+school	en		amenity/school	70
+schools	en		amenity/school	364
+schoonheidssalon	nl		shop/beauty|shop/massage	6
+schoonmaakbedrijf	nl		craft/cleaning	5
+schuhe	de		shop/shoes	10
+schuhgeschäft	de		shop/shoes	16
+schule	de		amenity/school	56
+schwimmbad	de		leisure/sports_centre/swimming|leisure/swimming_pool	158
+sci	it		landuse/winter_sports	22
+scrap metal	en		amenity/recycling_centre|amenity/recycling > shop/supermarket	7
+screen protector	en		shop/mobile_phone_accessories|shop/mobile_phone	3
+screen repair	en		craft/electronics_repair|shop/mobile_phone	8
+scuba diving	en		amenity/dive_centre|shop/scuba_diving	6
+scuola	it		amenity/school	36
+scuola guida	it		amenity/driving_school	12
+scuola media	it		amenity/school	3
+seafood	en		cuisine=seafood	132
+seafood market	en		shop/seafood	22
+seafood restaurant	en		cuisine=seafood	9
+sebo	pt		shop/books	8
+second hand	de		shop/clothes/second_hand|shop/charity	3
+secondary school	en		amenity/school	51
+seconde main	fr		shop/clothes/second_hand|shop/charity	4
+secondhand store	en		shop/clothes/second_hand|shop/second_hand|shop/charity	7
+secundaria	es		amenity/school	15
+seeds	en		shop/garden_centre|shop/florist	3
+seguro	pt		office/insurance	5
+sehenswürdigkeiten	de		tourism/attraction|tourism/museum|tourism/viewpoint	24
+sekundarschule	de		amenity/school	3
+self catering	en	ZA	tourism/apartment|tourism/chalet	4
+self service	pt		cuisine=buffet	15
+self service	pt	BR	cuisine=brazilian > cuisine=buffet	15
+self storage	en		shop/storage_rental	74
+senza glutine	it		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	12
+serrurier	fr		shop/locksmith	11
+sewing supplies	en		shop/sewing|shop/fabric	3
+shared office	en		amenity/conference_centre|amenity/coworking_space|office/coworking	15
+shaved ice	en		cuisine=shaved_ice > cuisine=dessert > amenity/ice_cream	5
+shawarma	en		cuisine=shawarma > cuisine=kebab > cuisine=arab	93
+shisha	de		amenity/hookah_lounge	3
+shisha bar	de		amenity/hookah_lounge	6
+shoe repair	en		craft/shoemaker|shop/shoe_repair	35
+shoe repair	en	IN	craft/shoemaker|shop/shoe_repair	35
+shoe repair services	en		craft/shoemaker|shop/shoe_repair	7
+shoe shop	en		shop/shoes	6
+shoes	en		shop/shoes	39
+shooting range	en		leisure/sports_centre/shooting	48
+shop selling cheese	en		shop/cheese	6
+shopping	pt		shop/mall	55
+shopping center	en		shop/mall	22
+shopping center	pt		shop/mall	22
+shopping centre	en		shop/mall	13
+shopping mall	en		shop/mall	121
+sigarette	it		shop/tobacco|shop/kiosk	5
+sigari	it		shop/tobacco|shop/e-cigarette	4
+sin gluten	es		cuisine=gluten_free|diet:gluten_free=only > diet:gluten_free=yes > shop/bakery	14
+sinagoga	es		amenity/place_of_worship/jewish	3
+sinuca	pt		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	10
+sitios turísticos	es		tourism/attraction|tourism/museum|tourism/viewpoint	6
+sixth form	en		amenity/college > amenity/school	9
+sixth form college	en		amenity/college > amenity/school	4
+skating	en		leisure/ice_rink	13
+skating rink	en		leisure/ice_rink	18
+ski	fr		landuse/winter_sports	23
+ski resorts	en		landuse/winter_sports > leisure/resort	13
+skigebiet	de		landuse/winter_sports	11
+skiing	en		landuse/winter_sports	83
+skilift	de		landuse/winter_sports	3
+skin doctor	en		amenity/doctors/dermatology	25
+slager	nl		shop/butcher	5
+slijterij	nl		shop/alcohol	7
+smash burger	en		cuisine=burger	3
+smog check	en	US	amenity/vehicle_inspection	3
+smoke shop	en		shop/tobacco|shop/e-cigarette	14
+smoked meat	en		cuisine=deli > cuisine=jewish > cuisine=american	4
+smokehouse	en		cuisine=barbecue	3
+smoothie	en		cuisine=juice	53
+sneakers	en		shop/shoes	8
+snooker	en		sport=billiards|sport=snooker|sport=pool > amenity/bar|amenity/pub	12
+snorkeling	en		amenity/dive_centre|shop/scuba_diving	4
+snowboarding	en		landuse/winter_sports	8
+soba	en		cuisine=soba	3
+soccer field	en		leisure/pitch/soccer|leisure/pitch/futsal	4
+social security office	en		office/government|amenity/social_facility	3
+socks	en		shop/clothes/underwear	9
+sofa	en		shop/furniture	16
+soft play	en		leisure/indoor_play	23
+sofás	es		shop/furniture	8
+soju	en		cuisine=korean > amenity/bar	4
+solicitor	en		office/lawyer	18
+sommerrodelbahn	de		tourism/theme_park	12
+sorveteria	pt		amenity/ice_cream|shop/ice_cream|cuisine=ice_cream	11
+soup	en		cuisine=soup	84
+sourdough	en		cuisine=bread > shop/bakery	11
+south indian	en		cuisine=south_indian	18
+souvenir shop	en		shop/gift	5
+souvenirs	en		shop/gift	7
+souvlaki	en		cuisine=souvlaki > cuisine=greek > amenity/fast_food/kebab	6
+spa	en		shop/beauty|shop/massage	381
+spa	es		shop/beauty|shop/massage	23
+spa	fr		shop/beauty|shop/massage	23
+spa	it		shop/beauty|shop/massage	9
+spa	pt		shop/beauty|shop/massage	3
+spa day	en		shop/beauty|shop/massage	4
+spaghetti	en		cuisine=italian > cuisine=pasta	3
+spanish	en		cuisine=spanish > cuisine=paella	41
+spanish food	en		cuisine=spanish	3
+speeltuin	nl		leisure/playground	20
+speeltuin	nl	BE	leisure/playground	20
+spiaggia	it		natural/beach	15
+spiaggia libera	it		natural/beach	7
+spielplatz	de		leisure/playground	40
+spielwaren	de		shop/toys	5
+spirituosen	de		shop/alcohol	4
+splash pad	en		leisure/water_park > leisure/playground	5
+sportello bancomat	it		amenity/atm > amenity/bank	8
+sportgeschäft	de		shop/sports	16
+sporting goods	en		shop/sports	27
+sportladen	de		shop/sports	7
+sports bar	en		amenity/pub|amenity/bar	35
+sports equipment	en		shop/sports	11
+sportschool	nl		leisure/fitness_centre	15
+sprachschule	de		amenity/language_school	6
+spray park	en		leisure/water_park > leisure/playground	3
+spritz	it		cuisine=cocktail > amenity/bar	5
+spätkauf	de		shop/convenience	19
+sri lankan	en		cuisine=sri_lankan	11
+stables	en		leisure/horse_riding	5
+stade	fr		leisure/stadium	5
+stadio	it		leisure/stadium	6
+stadion	de		leisure/stadium	3
+stadium	en		leisure/stadium	28
+stampa	it		shop/copyshop	25
+stand de tir	fr		leisure/sports_centre/shooting	3
+stand up comedy	en		amenity/theatre > amenity/bar|amenity/nightclub	12
+standesamt	de		office/government/register_office	5
+station de lavage	fr		amenity/car_wash	19
+station de ski	fr		landuse/winter_sports	22
+station essence	fr		amenity/fuel	8
+station service	fr		amenity/fuel	45
+stationery	en		shop/stationery	53
+stationnement	fr		amenity/parking	82
+stationnement	fr	CA	amenity/parking	82
+stazione autobus	it		amenity/bus_station	4
+stazione di servizio	it		amenity/fuel	10
+stazione ferroviaria	it		public_transport/station_train > railway/station	5
+steak	de		cuisine=steak_house > amenity/restaurant/steakhouse	3
+steak	en		cuisine=steak_house > amenity/restaurant/steakhouse	87
+steak house	en		cuisine=steak_house > amenity/restaurant/steakhouse	5
+steakhouse	en		cuisine=steak_house > amenity/restaurant/steakhouse	124
+steam room	en		leisure/sauna	10
+steuerberater	de		office/government/tax|office/accountant	18
+stoffenwinkel	nl		shop/fabric	3
+storage	en		shop/storage_rental	94
+storage units	en		shop/storage_rental	101
+strand	de		natural/beach	8
+strandbad	de		natural/beach	4
+street food	en		cuisine=street_food > amenity/marketplace	6
+strumenti musicali	it		shop/musical_instrument	7
+studio legale	it		office/lawyer	3
+study cafe	en		amenity/library|amenity/cafe|amenity/coworking_space	8
+stuffed animals	en		shop/toys|shop/games	3
+sub	en		cuisine=sandwich > shop/deli	6
+subway	en		public_transport/station_subway	15
+sucursal	es		amenity/bank	5
+suit	en		shop/clothes/suits > shop/clothes|shop/tailor	17
+suits	en		shop/clothes/suits	19
+sundae	en		amenity/ice_cream|shop/ice_cream|amenity/fast_food/ice_cream	3
+sunday lunch	en	GB	cuisine=british > amenity/pub	7
+sunday lunch	en	IE	cuisine=british > amenity/pub	7
+sunday roast	en	GB	cuisine=british > amenity/pub	40
+sunglasses	en		shop/optician	8
+supermarché	fr		shop/supermarket	227
+supermarket	en		shop/supermarket	465
+supermarkt	de		shop/supermarket	167
+supermarkt	nl		shop/supermarket	32
+supermercado	es		shop/supermarket	33
+supermercado	pt		shop/supermarket	23
+supermercato	it		shop/supermarket	53
+suplementos	es		shop/nutrition_supplements|shop/health_food|shop/chemist > amenity/pharmacy	9
+suplementos	pt		shop/nutrition_supplements|shop/health_food|shop/chemist > amenity/pharmacy	6
+supplements	en		shop/nutrition_supplements|shop/health_food|shop/chemist > amenity/pharmacy	15
+surf	es		shop/water_sports|natural/beach	10
+surfboard rental	en		shop/water_sports|natural/beach	5
+surfing	en		shop/water_sports|natural/beach	9
+surgery	en		amenity/doctors/general > amenity/doctors	40
+sushi	de		cuisine=sushi > cuisine=japanese	22
+sushi	en		cuisine=sushi > cuisine=japanese	566
+sushi	es		cuisine=sushi > cuisine=japanese	38
+sushi	fr		cuisine=sushi > cuisine=japanese	30
+sushi	it		cuisine=sushi > cuisine=japanese	33
+sushi	pt		cuisine=sushi > cuisine=japanese	12
+sushis	fr		cuisine=sushi > cuisine=japanese	3
+sweet shop	en	IN	shop/confectionery > cuisine=indian > cuisine=dessert	3
+sweets	en		shop/confectionery	10
+sweets	en	IN	shop/confectionery > cuisine=indian > cuisine=dessert	10
+swim	en		leisure/sports_centre/swimming|leisure/swimming_pool	8
+swimming	en		leisure/sports_centre/swimming|leisure/swimming_pool	173
+swimming lessons	en		leisure/sports_centre/swimming|leisure/swimming_pool	14
+swimming pool	en		leisure/sports_centre/swimming|leisure/swimming_pool	128
+synagogue	en		amenity/place_of_worship/jewish	42
+syrian food	en		cuisine=syrian	4
+süßigkeiten	de		shop/confectionery	5
+tabac	fr		shop/tobacco|shop/kiosk	18
+tabac presse	fr		shop/tobacco	3
+tabaccheria	it		shop/tobacco|shop/kiosk	36
+tabacchi	it		shop/tobacco|shop/kiosk	13
+tabaco	es		shop/tobacco|shop/kiosk	5
+tabaco	es	ES	shop/tobacco|shop/kiosk	5
+tabaco	pt	PT	shop/tobacco|shop/kiosk	12
+taberna	es		amenity/pub|amenity/bar	3
+tackle shop	en		shop/fishing	13
+taco	en		cuisine=mexican > cuisine=tacos	56
+tacos	en		cuisine=mexican > cuisine=tacos	36
+tacos	es		cuisine=mexican > cuisine=tacos	89
+tacos	fr		cuisine=french_tacos	4
+tacos al pastor	es		cuisine=mexican > cuisine=tacos	7
+tacos de birria	es		cuisine=mexican > cuisine=tacos	10
+taiwanese	en		cuisine=taiwanese	20
+takeaway	en		amenity/fast_food|amenity/restaurant	105
+takeaway	en	GB	amenity/fast_food|amenity/restaurant	105
+takeout	en		amenity/fast_food|amenity/restaurant	92
+takeout	en	US	amenity/fast_food|amenity/restaurant	92
+taller	es		shop/car_repair	123
+taller de llantas	es		shop/tyres	19
+taller de motos	es		shop/motorcycle_repair	4
+taller mecánico	es		shop/car_repair	40
+tamales	es		cuisine=mexican > cuisine=guatemalan > cuisine=colombian > cuisine=peruvian	9
+tandarts	nl		amenity/dentist	17
+tankstation	nl		amenity/fuel	5
+tankstelle	de		amenity/fuel	90
+tankstelle	de	AT	amenity/fuel	90
+tanning	en		shop/beauty/tanning	6
+tanning salon	en		shop/beauty/tanning	11
+tanzkurs	de		amenity/dancing_school|leisure/dance	3
+tanzschule	de		amenity/dancing_school|leisure/dance	14
+tapas	en		cuisine=tapas > cuisine=spanish > amenity/bar	19
+tapas	es		cuisine=tapas > cuisine=spanish > amenity/bar	64
+tapas bar	en		cuisine=spanish	3
+tapis	fr		shop/carpet	6
+taproom	en		cuisine=beer > amenity/pub/microbrewery|amenity/bar	8
+taquería	es		cuisine=mexican > cuisine=tacos	4
+tarta de queso	es		cuisine=cheesecake > cuisine=cake > shop/pastry|shop/bakery	6
+tartas	es		cuisine=cake > shop/bakery|shop/pastry	4
+taschen	de		shop/bag	3
+tattoo	en		shop/tattoo	49
+tattoo shop	en		shop/tattoo	31
+tatuagem	pt		shop/tattoo	4
+tatuajes	es		shop/tattoo	9
+tax preparation	en		office/accountant|office/tax_advisor	6
+taxi	en		amenity/taxi	17
+taxi	es		amenity/taxi	5
+tea	en		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	209
+tea house	en		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	8
+tea room	en		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	7
+teatro	es		amenity/theatre	10
+teatro	it		amenity/theatre	6
+teatro	pt		amenity/theatre	6
+tecido	pt		shop/fabric	3
+tecidos	pt		shop/fabric	8
+tee	de		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	4
+teeth cleaning	en		amenity/dentist	3
+tela	es		shop/fabric	4
+telas	es		shop/fabric	11
+telefoon reparatie	nl		craft/electronics_repair|shop/mobile_phone	3
+television	en		shop/electronics	7
+televisores	es		shop/electronics	5
+televisores	es	ES	shop/electronics	5
+televisori	it		shop/electronics	5
+televisão	pt		shop/electronics	6
+temple	en		amenity/place_of_worship/hindu|amenity/place_of_worship/buddhist|amenity/place_of_worship/taoist|amenity/place_of_worship/shinto	28
+templo budista	es		amenity/place_of_worship/buddhist	4
+tempura	en		cuisine=tempura > cuisine=japanese	4
+tende	it		shop/household_linen	5
+tenis	es		leisure/pitch/tennis	22
+tennis	de		leisure/pitch/tennis	8
+tennis	en		leisure/pitch/tennis	66
+tennis	fr		leisure/pitch/tennis	9
+tennis	it		leisure/pitch/tennis	6
+tennis court	en		leisure/pitch/tennis	31
+tennis courts	en		leisure/pitch/tennis	118
+tennis lessons	en		leisure/pitch/tennis	5
+tennis racket	en		shop/sports	3
+tennishalle	de		leisure/pitch/tennis	6
+tent	en		shop/outdoor|shop/sports > shop/clothes	6
+teppanyaki	en		cuisine=teppanyaki	10
+tequila	en		cuisine=mexican > amenity/bar	3
+terapia	es		healthcare/psychotherapist	11
+teriyaki	en		cuisine=teriyaki	11
+termas	es		amenity/public_bath	8
+terminal de autobuses	es		amenity/bus_station	7
+terminal rodoviário	pt		amenity/bus_station	35
+terno	pt		shop/clothes/suits	4
+terrains de camping	fr		tourism/camp_site|tourism/caravan_site	8
+terrasse	fr	CD	amenity/bar	18
+tetería	es		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	4
+tex mex	en		cuisine=mexican	7
+textilreinigung	de		shop/dry_cleaning	6
+thai	en		cuisine=thai	139
+thai food	en		cuisine=thai	77
+thai massage	en		shop/massage	32
+thai restaurant	en		cuisine=thai	123
+thailandese	it		cuisine=thai	4
+thaï	fr		cuisine=thai	7
+theater	de		amenity/theatre	4
+theme park	en		tourism/theme_park	25
+therapist	en		healthcare/psychotherapist	66
+therapist	en	US	healthcare/psychotherapist	66
+therapy services	en		healthcare/psychotherapist	10
+things to do	en		tourism/attraction|tourism/museum|leisure/park	50
+threading	en		shop/beauty	16
+thrift	en		shop/clothes/second_hand|shop/charity	101
+thrift store	en		shop/clothes/second_hand|shop/charity	129
+thrift store	en	US	shop/clothes/second_hand|shop/charity	129
+thé	fr		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	6
+théâtre	fr		amenity/theatre	19
+tianguis	es		amenity/marketplace	5
+tienda de animales	es	ES	shop/pet	4
+tienda de bicicletas	es		shop/bicycle|amenity/bicycle_repair_station	13
+tienda de comestibles	es		shop/supermarket|shop/convenience	7
+tienda de discos	es		shop/music	4
+tienda de electrónica	es		shop/electronics|shop/computer	4
+tienda de mascotas	es		shop/pet	7
+tienda de mascotas	es	MX	shop/pet	7
+tienda de música	es		shop/musical_instrument	7
+tienda de ropa	es		shop/clothes	10
+tienda de videojuegos	es		shop/video_games|shop/electronics	6
+tierarzt	de		amenity/veterinary	47
+tierklinik	de		amenity/veterinary	4
+tiki bar	en		amenity/bar	6
+tiles	en		shop/tiles|shop/bathroom_furnishing	8
+timber	en		shop/trade|shop/doityourself	10
+tintorería	es		shop/dry_cleaning	37
+tiramisu	en		cuisine=italian > cuisine=dessert > shop/pastry	3
+tiramisù	it		cuisine=italian > cuisine=dessert > shop/pastry	4
+tire repair	en	US	shop/tyres|shop/car_repair	54
+tire shop	en	US	shop/tyres	47
+tires	en	CA	shop/tyres	23
+tires	en	US	shop/tyres	23
+tissu	fr		shop/fabric	6
+tissus	fr		shop/fabric	4
+tlapalería	es	MX	shop/hardware|shop/doityourself	11
+tobacco	en		shop/tobacco|shop/kiosk	48
+tobacco store	en		shop/tobacco|shop/e-cigarette	4
+toelettatura	it		shop/pet_grooming	10
+toilettage	fr		shop/pet_grooming	4
+tools	en		shop/hardware|shop/doityourself	15
+tornillos	es		shop/hardware|shop/doityourself	14
+torta	es	MX	cuisine=mexican > cuisine=sandwich	3
+torta	it		cuisine=cake > shop/bakery|shop/pastry	3
+tortas	es	AR	cuisine=cake > shop/bakery|shop/pastry	24
+tortas	es	CO	cuisine=cake > shop/bakery|shop/pastry	24
+tortas	es	MX	cuisine=mexican > cuisine=sandwich	24
+torte	de		cuisine=cake > shop/bakery|shop/pastry	6
+tortellini	it		cuisine=italian > cuisine=pasta	3
+tortilla	es	ES	cuisine=spanish	14
+tortillas	es	MX	cuisine=mexican > shop/convenience	3
+tortillería	es	GT	shop/convenience > cuisine=mexican	6
+tortillería	es	MX	shop/convenience > cuisine=mexican	6
+tourist attractions	en		tourism/attraction|tourism/museum|tourism/viewpoint	107
+tourist information	en		tourism/information/office	5
+tow truck	en		shop/car_repair	5
+towing service	en		shop/car_repair	4
+toy shop	en		shop/toys	9
+toy store	en		shop/toys	22
+toys	en		shop/toys	23
+traghetto	it		amenity/ferry_terminal	3
+train station	en		public_transport/station_train > railway/station	22
+traje	es		shop/clothes/suits	3
+trajes	es		shop/clothes/suits	15
+transmission repair	en		shop/car_repair	11
+trattoria	it		cuisine=italian	40
+travel agency	en		shop/travel_agency	6
+tree farm for christmas	en		shop/farm > shop/garden_centre	7
+tren	es		public_transport/station_train > railway/station	13
+troca de óleo	pt		shop/car_repair	8
+truck stop	en	US	amenity/fuel	4
+tteokbokki	en		cuisine=korean	3
+turkish	en		cuisine=turkish	53
+turkish food	en		cuisine=turkish	5
+turkish restaurant	en		cuisine=turkish	17
+tutoring	en		amenity/prep_school	14
+tuxedo rental	en		shop/clothes/suits	7
+tweedehands winkel	nl		shop/second_hand > shop/charity	20
+tyre shop	en		shop/tyres	16
+tyres	en		shop/tyres	7
+tè	it		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	8
+té	es		cuisine=tea > amenity/cafe/teahouse > amenity/cafe	5
+türkisch	de		cuisine=turkish	3
+türkischer supermarkt	de		shop/supermarket > cuisine=turkish	7
+türkisches restaurant	de		cuisine=turkish	7
+udon	en		cuisine=udon > cuisine=japanese	9
+udon noodles	en		cuisine=udon > cuisine=japanese	21
+ufficio postale	it		amenity/post_office	19
+uhrmacher	de		shop/watches|shop/jewelry	7
+ultrasound	en		healthcare/laboratory|amenity/clinic|amenity/doctors > amenity/hospital	22
+ultrassom	pt		amenity/doctors/radiology	11
+unghie	it		shop/beauty/nails > shop/beauty	9
+uniform shop	en		shop/clothes	3
+uniformes	es		shop/clothes	9
+uniformes	pt		shop/clothes	4
+universidade	pt		amenity/university	16
+università	it		amenity/university	8
+universität	de		amenity/university	8
+université	fr		amenity/university	12
+unterkunft	de		tourism/hotel|tourism/guest_house|tourism/hostel|tourism/apartment	18
+urgencias	es		amenity/hospital	18
+urgent care	en		amenity/clinic|amenity/doctors|amenity/hospital	60
+usato	it		shop/clothes/second_hand|shop/charity	5
+used books	en		shop/books	5
+used cars	en		shop/car/second_hand > shop/car	7
+utilidades domésticas	pt		shop/variety_store|shop/houseware	4
+uzbek	en		cuisine=uzbek	5
+uñas	es		shop/beauty/nails > shop/beauty	27
+uñas	es	ES	shop/beauty/nails > shop/beauty	27
+vaccination	en		amenity/pharmacy|amenity/clinic	12
+vacunación	es		amenity/pharmacy|amenity/clinic	4
+vakantiehuizen	nl		tourism/apartment > tourism/chalet	6
+valigie	it		shop/bag	3
+van rental	en		amenity/car_rental	11
+vape	en		shop/e-cigarette	42
+vape shop	en		shop/e-cigarette	71
+vapeo	es		shop/e-cigarette	5
+vegan	de		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	5
+vegan	en		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	162
+vegan food	en		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	15
+vegan restaurant	en		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	7
+vegana	es		cuisine=vegan	3
+veganes restaurant	de		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	6
+vegano	es		cuisine=vegan|diet:vegan=only > diet:vegan=yes > amenity/cafe	3
+vegetables	en		shop/greengrocer	3
+vegetarian	en		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	54
+vegetarian food	en		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	3
+vegetarian restaurant	en		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	4
+veggie	en		cuisine=vegetarian|diet:vegetarian=only > diet:vegetarian=yes > amenity/cafe	40
+vehicle emissions testing	en		amenity/vehicle_inspection > shop/car_repair	7
+vehicle smog inspection	en		amenity/vehicle_inspection > shop/car_repair	12
+vehicle wash service	en		amenity/car_wash	20
+velódromo	es		leisure/track/cycling	3
+verificentro	es	MX	amenity/vehicle_inspection	3
+vestidos	es		shop/clothes	18
+vestiti	it		shop/clothes	12
+veterinaria	es		amenity/veterinary	22
+veterinarian	en		amenity/veterinary	92
+veterinario	es		amenity/veterinary	26
+veterinario	it		amenity/veterinary	13
+veterinário	pt		amenity/veterinary	17
+veterinário 24 horas	pt		amenity/veterinary	3
+video game arcade	en		leisure/amusement_arcade	68
+video games	en		shop/video_games|shop/electronics	9
+videojuegos	es		shop/video_games|shop/electronics	12
+vietnamese	en		cuisine=vietnamese	75
+vietnamese food	en		cuisine=vietnamese	69
+vietnamese restaurant	en		cuisine=vietnamese	6
+vietnamesisches restaurant	de		cuisine=vietnamese	8
+vietnamien	fr		cuisine=vietnamese	8
+vietnamita	es		cuisine=vietnamese	4
+vigili del fuoco	it		amenity/fire_station	5
+vignoble	fr		craft/winery	6
+vin	fr		cuisine=wine > amenity/bar	30
+vineyard	en		craft/winery > cuisine=wine	27
+vineyards	en		craft/winery > cuisine=wine	21
+vinho	pt		cuisine=wine > amenity/bar	14
+vinhos	pt		cuisine=wine > amenity/bar	3
+vinhos	pt	PT	cuisine=wine > amenity/bar	3
+vini	it		cuisine=wine > amenity/bar	7
+vinilos	es		shop/music	6
+vino	es		cuisine=wine > amenity/bar	16
+vino	it		cuisine=wine > amenity/bar	11
+vinoteca	es		cuisine=wine > amenity/bar	3
+vintage clothes	en		shop/clothes/second_hand|shop/charity	21
+vintage clothing	en		shop/clothes/second_hand|shop/charity	25
+vintage furniture	en		shop/antiques > shop/second_hand	5
+vinyl	en		shop/music	74
+vinyl records	en		shop/music	15
+vision test	en		shop/optician|healthcare/optometrist	4
+vivaio piante	it		shop/garden_centre	9
+vivero	es		shop/garden_centre|shop/florist	3
+vivero de plantas	es		shop/garden_centre	8
+vétérinaire	fr		amenity/veterinary	65
+vêtements	fr		shop/clothes	75
+waffeln	de		cuisine=waffle > cuisine=belgian > amenity/cafe	5
+waffle	en		cuisine=waffle > cuisine=belgian > amenity/cafe	14
+waffles	en		cuisine=waffle > cuisine=belgian > amenity/cafe	8
+walk in	en	CA	amenity/clinic|amenity/doctors	48
+walk in clinic	en		amenity/clinic|amenity/doctors	92
+walk in clinic near me	en	US	amenity/clinic	5
+wanderschuhe	de		shop/outdoor	3
+waschanlage	de		amenity/car_wash	4
+waschsalon	de		shop/laundry/self_service > shop/laundry	20
+watch repair	en		shop/watches|shop/jewelry	34
+water park	en		leisure/water_park	18
+waterpark	en		leisure/water_park	7
+waxing	en		shop/beauty	34
+wedding dress	en		shop/clothes/wedding	14
+weight training	en		leisure/fitness_centre|leisure/sports_centre	4
+wein	de		cuisine=wine > amenity/bar	5
+weinbar	de		cuisine=wine > amenity/bar	6
+weingut	de		craft/winery > cuisine=wine	8
+wellness	de		shop/beauty|shop/massage	8
+werkstatt	de		shop/car_repair	26
+wertstoffhof	de		amenity/recycling_centre|amenity/recycling	6
+wheel alignment	en		shop/tyres > shop/car_repair	6
+whiskey	en		cuisine=whisky > craft/distillery|amenity/bar	15
+whisky	en		cuisine=whisky > craft/distillery|amenity/bar	9
+wifi	en		amenity/cafe|amenity/library	28
+wijn	nl		cuisine=wine > amenity/bar	5
+wijnbar	nl		cuisine=wine > amenity/bar	8
+windshield repair	en		shop/car_repair	15
+wine	en		cuisine=wine > amenity/bar	145
+wine bar	en		cuisine=wine > amenity/bar	17
+wine shop	en		shop/alcohol > cuisine=wine	38
+wine shop	en	IN	shop/alcohol	38
+wine tasting	en		craft/winery > cuisine=wine	80
+winery	en		craft/winery > cuisine=wine	23
+wings	en		cuisine=wings > cuisine=chicken	14
+winkel voor schoenen	nl		shop/shoes	6
+winkel voor stoffen	nl		shop/fabric	6
+winkelcentrum	nl		shop/mall	6
+wirtshaus	de		cuisine=german	5
+workout	en		leisure/fitness_centre	19
+wäscherei	de		shop/laundry/self_service > shop/laundry	14
+würstelstand	de		cuisine=german > cuisine=sausage > amenity/fast_food/hot_dog	4
+würstelstand	de	AT	cuisine=german > cuisine=sausage > amenity/fast_food/hot_dog	4
+x-ray	en		amenity/doctors/radiology	13
+xerox	pt		shop/copyshop	4
+xiao long bao	en		cuisine=dumpling > cuisine=chinese	3
+yakitori	en		cuisine=yakitori > cuisine=japanese	4
+yarn	en		shop/craft	31
+yoga	en		leisure/fitness_centre/yoga	154
+yoga	fr		leisure/fitness_centre/yoga	3
+yoga studio	en		leisure/fitness_centre/yoga	15
+zahnarzt	de		amenity/dentist	119
+zapatería	es		shop/shoes	6
+zapatillas	es		shop/shoes	9
+zapatillas	es	ES	shop/shoes	9
+zapatos	es		shop/shoes	26
+zapatos	es	CO	shop/shoes	26
+zapatos	es	MX	shop/shoes	26
+ziekenhuis	nl		amenity/hospital	16
+ziekenhuis	nl	BE	amenity/hospital	16
+zigaretten	de		shop/tobacco|shop/kiosk	4
+zoo	de		tourism/zoo	21
+zoo	en		tourism/zoo	22
+zoo	es		tourism/zoo	4
+zoológico	es		tourism/zoo	6
+zoológico	pt		tourism/zoo	7
+zwembad	nl		leisure/sports_centre/swimming|leisure/swimming_pool	14
+à emporter	fr		amenity/fast_food|amenity/restaurant	16
+à volonté	fr		cuisine=buffet	22
+änderungsschneiderei	de		shop/tailor	16
+échographie	fr		amenity/doctors/radiology	5
+école	fr		amenity/school	124
+école maternelle	fr		amenity/kindergarten	15
+école primaire	fr		amenity/school	15
+école privée	fr		amenity/school	7
+école élémentaire	fr		amenity/school	7
+église	fr		amenity/place_of_worship/christian	79
+électricien	fr		craft/electrician	17
+électroménager	fr		shop/appliance	8
+électronique	fr		shop/electronics	7
+épicerie	fr		shop/convenience|shop/supermarket	36
+épicerie asiatique	fr		shop/supermarket > cuisine=asian	4
+épilation	fr		shop/beauty	14
+épilation laser	fr		shop/beauty	5
+óculos	pt		shop/optician	21
+óptica	es		shop/optician	27
+óptica	es	ES	shop/optician	27
+ótica	pt		shop/optician	16

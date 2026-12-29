@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     path::Path,
     sync::{
         Arc,
@@ -22,11 +23,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
-    categories,
+    asks,
+    categories::{self, Kind, Said, Wanted, Weights},
     http::{
         admission::{Class, Lookups},
         batch::{self, Lookup},
-        bounds, health, house,
+        bounds,
+        chains::Branches,
+        health, house,
         jobs::{self, JobStore},
         method, openapi,
         param::Param,
@@ -41,10 +45,11 @@ use crate::{
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{
-        AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT, LastWord,
-        PoiNames, ReadAs, TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
-        TypedPlaces, autocomplete_tokens, category_typo, effective_autocomplete_limit,
-        effective_limit, explained, name_starts_as, street_name, suggest, typed_highlights,
+        AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT, KnownFrom,
+        LastWord, OfKinds, OfPois, PoiNames, ReadAs, TOWN_RADIUS_M, TextAutocompleteOptions,
+        TextSearchHit, TextSearchOptions, TextSearcher, TypedPlaces, autocomplete_tokens,
+        effective_autocomplete_limit, effective_limit, explained, kind_typo, name_starts_as,
+        street_name, suggest, typed_highlights,
     },
     util::geo::haversine_m,
     util::{fold::search_key, hilbert::hilbert_key},
@@ -83,6 +88,7 @@ impl AppState {
         pack.container()
             .advise_random_reads(resources.available_memory_bytes);
         crate::categories::load();
+        crate::asks::load();
         crate::parse::lattice::postcode::Table::global();
         let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
         let reverse_geocoder = PackReverseGeocoder::from_pack(Arc::clone(&pack))?;
@@ -588,7 +594,7 @@ pub(crate) const PLACES: Lookup<PlacesParams, Named<PlacesRequest>, ForwardColle
         },
         place: |named| places_place(&named.request),
         answer: |state, named| {
-            let mut collection = places_answer(state, named.request)?;
+            let mut collection = places_answer(state, named.request, &named.languages)?;
             if named.lists_hierarchy {
                 collection.list_hierarchies(&state.pack)?;
             }
@@ -650,47 +656,86 @@ fn places_place(request: &PlacesRequest) -> String {
     }
 }
 
-fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardCollection> {
+fn places_answer(
+    state: &AppState,
+    request: PlacesRequest,
+    languages: &api::Languages,
+) -> Result<ForwardCollection> {
     let (catalogue, ids) = match request {
-        PlacesRequest::Text(options) => {
-            let mut named = Vec::new();
+        PlacesRequest::Text(mut options) => {
+            let lookup = state.places.request();
+            let query = options.query.clone();
+            let focus = options.focus;
+            options.focus =
+                focus.or_else(|| options.bbox.and_then(crate::search::middle_of_a_town));
+            let caller = match options.focus {
+                Some([lon, lat]) => caller_at(state, lon, lat)?,
+                None => Arc::default(),
+            };
+            let mut said = said_at(state, languages, &caller);
+            let as_typed = TextAutocompleteOptions {
+                query: options.query,
+                limit: options.limit,
+                layer: None,
+                countries: options.countries.clone(),
+                focus: options.focus,
+                bbox: options.bbox,
+            };
+            options.query = as_meant(state, &as_typed, &mut said, &lookup)?
+                .unwrap_or_else(|| as_typed.query.clone());
             let key = search_key(&options.query).unwrap_or_default();
             let subject = key
                 .split_once(" in ")
                 .map_or(key.as_str(), |(subject, _)| subject);
             let food = categories::presets_for_word("food");
             let words = subject.split_whitespace().collect::<Vec<_>>();
-            let lookup = state.places.request();
             let typed_places =
                 state
                     .searcher
                     .typed_places(&options.query, &options.countries, &lookup)?;
             let limit = crate::search::effective_limit(options.limit);
+            let listed = |hits: Vec<TextSearchHit>| -> Result<ForwardCollection> {
+                let mut collection = api::forward_collection(&state.pack, query.clone(), hits)?;
+                api::distinct_place_labels(&mut collection);
+                api::measure_from(&mut collection, focus);
+                Ok(collection)
+            };
             if let Some((mut hits, bare)) = state.places.place_only(&options, false, &lookup)?
                 && (!bare || hits.len() >= limit)
             {
                 hits.truncate(limit);
-                let focus = options.focus;
-                let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
-                api::distinct_place_labels(&mut collection);
-                api::measure_from(&mut collection, focus);
-                return Ok(collection);
+                return listed(hits);
             }
+            let asks_for_a_kind = lists_a_kind(&options.query, &said);
+            let branches = if asks_for_a_kind {
+                Vec::new()
+            } else {
+                Branches {
+                    places: &state.places,
+                    options: &as_typed,
+                    request: &lookup,
+                }
+                .of(&options.query, limit)?
+            };
+            let mut named = Vec::new();
             let mut found = state
                 .places
                 .search_within(&options, &lookup.for_a_lookup())?;
-            typed_places.place(&mut found)?;
+            typed_places.place(&mut found, [0, 0])?;
             for hit in found {
                 let asks_for_food = hit.record.category.as_deref().is_some_and(|category| {
                     categories::holds(&food, category)
-                        && (hit.record.cuisine.iter().any(|cuisine| {
-                            search_key(cuisine).is_some_and(|key| words.contains(&key.as_str()))
-                        }) || (words.contains(&"food")
-                            && search_key(&hit.record.name).is_some_and(|name| {
-                                name.split_whitespace().any(|word| {
-                                    word.len() >= 4 && word != "food" && words.contains(&word)
-                                })
-                            })))
+                        && (crate::record::cuisines(&hit.record.tags)
+                            .iter()
+                            .any(|cuisine| {
+                                search_key(cuisine).is_some_and(|key| words.contains(&key.as_str()))
+                            })
+                            || (words.contains(&"food")
+                                && search_key(&hit.record.name).is_some_and(|name| {
+                                    name.split_whitespace().any(|word| {
+                                        word.len() >= 4 && word != "food" && words.contains(&word)
+                                    })
+                                })))
                 });
                 if hit.record.layer != Layer::Poi.as_str()
                     || asks_for_food
@@ -705,7 +750,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                     named.push(hit);
                 }
             }
-            let as_typed = TextAutocompleteOptions {
+            let asked = TextAutocompleteOptions {
                 query: options.query.clone(),
                 limit: options.limit,
                 layer: None,
@@ -713,47 +758,51 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 focus: options.focus,
                 bbox: options.bbox,
             };
-            let limit = crate::search::effective_limit(options.limit);
-            let typed = search_key(&options.query);
-            let named_as_typed = named
-                .first()
-                .is_some_and(|hit| search_key(&hit.record.name) == typed);
-            let mut hits = if named_as_typed {
-                named
-            } else {
-                let said_here = || {
-                    let caller = match as_typed.focus {
-                        Some([lon, lat]) => caller_at(state, lon, lat)?,
-                        None => Arc::default(),
-                    };
-                    Ok(kind_said_here(
-                        state,
-                        &as_typed.query,
-                        &api::Languages::default(),
-                        &caller,
-                    ))
+            if !branches.is_empty() {
+                let is_a_town = |hit: &TextSearchHit| {
+                    hit.record.layer != Layer::Poi.as_str() && is_whole_name(hit, &key)
                 };
-                nearest_of_category(
+                let towns = named.iter().take_while(|hit| is_a_town(hit)).count();
+                let mut others = named.split_off(towns);
+                others.retain(|hit| {
+                    names_of(hit).any(|name| crate::search::name_has(name, &key))
+                        && !branches
+                            .iter()
+                            .any(|branch| branch.record_id == hit.record_id)
+                });
+                named.extend(branches);
+                named.extend(others);
+                named.truncate(limit);
+                return listed(named);
+            }
+            let typed = search_key(&options.query);
+            let named_as_typed = !asks_for_a_kind
+                && named
+                    .first()
+                    .is_some_and(|hit| search_key(&hit.record.name) == typed);
+            let (mut hits, groups) = if named_as_typed {
+                (named, [0, 0])
+            } else {
+                let nearest = nearest_of_category(
                     state,
-                    &as_typed,
+                    &asked,
                     limit,
                     named,
-                    true,
-                    said_here,
+                    Answers {
+                        typos: true,
+                        lists: Lists::Kinds,
+                    },
+                    &said,
                     &typed_places,
-                )?
-                .0
+                )?;
+                (nearest.hits, [nearest.called_as_typed, nearest.leading])
             };
-            typed_places.place(&mut hits)?;
+            typed_places.place(&mut hits, groups)?;
             hits.truncate(limit);
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }
-            let focus = options.focus;
-            let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
-            api::distinct_place_labels(&mut collection);
-            api::measure_from(&mut collection, focus);
-            return Ok(collection);
+            return listed(hits);
         }
         PlacesRequest::Ids { catalogue, ids } => (catalogue, ids),
     };
@@ -977,8 +1026,8 @@ fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteReque
 fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<ForwardCollection> {
     let (options, layer) = &named.request;
     let request = state.searcher.request();
-    let mut collection = suggestions(state, options.clone(), named, &request)?;
-    if !collection.features.is_empty() {
+    let (mut collection, asks_for_a_kind) = suggestions(state, options.clone(), named, &request)?;
+    if !collection.features.is_empty() || asks_for_a_kind {
         return Ok(collection);
     }
     for query in state.searcher.respelled(&state.places, &options.query)? {
@@ -986,13 +1035,18 @@ fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<
             query,
             ..options.clone()
         };
-        let found = suggestions(state, respelled, named, &request)?;
+        let (found, _) = suggestions(state, respelled, named, &request)?;
         if !found.features.is_empty() {
+            let is_of_a_chain = |search: &api::Search| search.lists == api::SearchType::Chain;
+            if found.searches.iter().any(is_of_a_chain) {
+                collection.searches = found.searches;
+            }
             collection.features = found.features;
             return Ok(collection);
         }
     }
-    if layer.is_none() && autocomplete_tokens(&options.query).len() > 1 {
+    let names_a_place = !categories::says_only_how(&options.query);
+    if layer.is_none() && names_a_place && autocomplete_tokens(&options.query).len() > 1 {
         let whole = TextSearchOptions {
             limit: effective_autocomplete_limit(options.limit),
             ..options.clone()
@@ -1002,7 +1056,9 @@ fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<
             hit.matched = Default::default();
             hit.highlights = typed_highlights(&whole.query, &hit.record.label);
         }
+        let searches = collection.searches;
         collection = api::forward_collection(&state.pack, whole.query, hits)?;
+        collection.searches = searches;
         finish_suggestions(state, &mut collection, options.focus, named)?;
     }
     Ok(collection)
@@ -1031,16 +1087,28 @@ fn suggestions(
     mut options: TextAutocompleteOptions,
     named: &AutocompleteRequest,
     request: &crate::search::Request,
-) -> Result<ForwardCollection> {
+) -> Result<(ForwardCollection, bool)> {
     let languages = &named.languages;
     let layer = named.request.1;
     let focus = options.focus;
+    options.focus = focus.or_else(|| options.bbox.and_then(crate::search::middle_of_a_town));
+    let around = options.focus;
     let asked = effective_autocomplete_limit(options.limit);
     options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
-    let caller = || match focus {
+    let caller = || match around {
         Some([lon, lat]) => caller_at(state, lon, lat),
         None => Ok(Arc::default()),
     };
+    let query = options.query.clone();
+    let mut said = match layer {
+        None => said_at(state, languages, &*caller()?),
+        Some(_) => said_at(state, languages, &crate::search::Caller::default()),
+    };
+    if matches!(layer, None | Some(Layer::Poi))
+        && let Some(meant) = as_meant(state, &options, &mut said, request)?
+    {
+        options.query = meant;
+    }
     let placed = match layer {
         None => state.searcher.place_only(&options, true, request)?,
         Some(_) => None,
@@ -1048,21 +1116,24 @@ fn suggestions(
     let typed = state
         .searcher
         .typed_places(&options.query, &options.countries, request)?;
+    let mut asked_kinds = AskedKinds::none(options.focus);
+    let mut names_a_house = false;
+    let mut of_chains = Vec::new();
     let mut collection = if let Some((hits, false)) = placed {
-        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+        let mut found = api::forward_collection(&state.pack, query.clone(), hits)?;
         found.features.truncate(asked);
         found
     } else {
         loop {
             let limit = effective_autocomplete_limit(options.limit);
-            let mut read_as = ReadAs::Name;
+            let (mut called_as_typed, mut leading) = (0, 0);
             let mut hits = match layer {
                 Some(Layer::Poi) => {
                     let options = TextAutocompleteOptions {
                         layer: None,
                         ..options.clone()
                     };
-                    let hits = state.places.autocomplete_candidates(&options, &typed)?;
+                    let hits = pois_as_typed(state, &options, &typed)?;
                     prefer_poi_names(state, &options, limit, hits, request)?.0
                 }
                 Some(Layer::Postcode) => {
@@ -1090,39 +1161,32 @@ fn suggestions(
                     if !postcode {
                         placed = state.searcher.place_in_area(&options, request)?;
                     }
-                    let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
-                    if named.is_empty() {
-                        named = state.searcher.short_named(&options, request)?;
-                        named.extend(state.places.short_named(&options, request)?);
-                    }
+                    let named = named_as_typed(state, &options, &typed)?;
                     let addressed = named
                         .first()
                         .is_some_and(|hit| hit.features.number == Some(true));
                     let ranked = if addressed {
                         named
                     } else {
-                        let said_here = || {
-                            Ok(kind_said_here(
-                                state,
-                                &options.query,
-                                languages,
-                                &*caller()?,
-                            ))
-                        };
-                        let (mut named, kind) = nearest_of_category(
+                        let nearest = nearest_of_category(
                             state,
                             &options,
                             limit,
                             named,
-                            placed.is_empty(),
-                            said_here,
+                            Answers {
+                                typos: placed.is_empty(),
+                                lists: Lists::Names,
+                            },
+                            &said,
                             &typed,
                         )?;
-                        let kind = if kind > 0 && said_here()? { kind } else { 0 };
-                        if kind > 0 {
-                            read_as = ReadAs::Kind;
+                        asked_kinds = nearest.asked;
+                        if placed.is_empty() || asked_kinds.asks_for == AsksFor::Name {
+                            leading = nearest.leading;
+                            called_as_typed = nearest.called_as_typed;
                         }
-                        let rest = named.split_off(kind);
+                        let mut named = nearest.hits;
+                        let rest = named.split_off(nearest.leading);
                         let ranked = crate::search::rank_places(
                             &state.searcher,
                             &options,
@@ -1149,8 +1213,9 @@ fn suggestions(
                     for hit in &placed {
                         placed_fame = placed_fame.max(fame(hit)?);
                     }
-                    let mut hits = Vec::new();
-                    let mut rest = ranked.into_iter().peekable();
+                    let mut rest = ranked.into_iter();
+                    let mut hits = rest.by_ref().take(leading).collect::<Vec<_>>();
+                    let mut rest = rest.peekable();
                     while let Some(hit) = rest.peek() {
                         let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
                         if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
@@ -1166,16 +1231,43 @@ fn suggestions(
                     hits
                 }
             };
-            typed.place(&mut hits)?;
-            let mut hits = places_before_their_access_points(hits);
+            typed.place(&mut hits, [called_as_typed, leading])?;
+            let mut hits = places_before_their_access_points(state, hits)?;
+            if let Some(focus) = options
+                .focus
+                .filter(|_| asked_kinds.around == options.focus)
+            {
+                nearest_branch_first(&mut hits, focus, &Typed::of(&options.query));
+            }
+            let as_written = TextAutocompleteOptions {
+                query: query.clone(),
+                ..options.clone()
+            };
+            let read_as = if asked_kinds.is_a_kind_as_typed() {
+                ReadAs::Kind
+            } else {
+                ReadAs::Name
+            };
             state
                 .searcher
-                .seat_typed_street(&options, &typed, read_as, &mut hits, asked)?;
+                .seat_typed_street(&as_written, &typed, read_as, &mut hits, asked)?;
+            state
+                .searcher
+                .seat_typed_name_before_houses(&query, &mut hits)?;
             state
                 .searcher
                 .follow_stated(&options, &mut hits, limit, request)?;
             typed.finish(&mut hits)?;
-            let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+            names_a_house = hits
+                .first()
+                .is_some_and(|hit| hit.features.number == Some(true));
+            of_chains = hits
+                .iter()
+                .take(asked)
+                .filter(|hit| hit.record.brand.is_some())
+                .cloned()
+                .collect();
+            let mut found = api::forward_collection(&state.pack, query.clone(), hits)?;
             let held = found.features.len();
             api::fold_same_places(&mut found.features);
             house::one_per_house(&mut found.features);
@@ -1192,26 +1284,190 @@ fn suggestions(
             options.limit = more;
         }
     };
+    let asks_for_a_kind = asked_kinds.is_a_kind_as_typed();
+    if matches!(layer, None | Some(Layer::Poi)) && !names_a_house {
+        let told = Told {
+            said: &said,
+            languages: languages.codes(),
+        };
+        let chain = chain_typed(state, &options, &of_chains, &said, request)?;
+        collection.searches = searches(state, &options, &told, asked_kinds, chain, request)?;
+    }
     finish_suggestions(state, &mut collection, focus, named)?;
     if languages.is_empty() {
-        api::localize_to_query(&state.pack, &mut collection, &options.query);
+        api::localize_to_query(&state.pack, &mut collection, &query);
     }
-    Ok(collection)
+    Ok((collection, asks_for_a_kind))
+}
+
+struct Told<'a> {
+    said: &'a Said,
+    languages: &'a [String],
+}
+
+fn searches(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    &Told { said, languages }: &Told<'_>,
+    asked: AskedKinds,
+    chain: Option<String>,
+    request: &crate::search::Request,
+) -> Result<Vec<api::Search>> {
+    let AskedKinds {
+        asks_for,
+        steps,
+        as_typed,
+        around,
+    } = asked;
+    let query = &options.query;
+    let read = asks::read(query);
+    let listed = if asks_for == AsksFor::KindThere {
+        Vec::new()
+    } else {
+        categories::becoming(query, said, read.weights(), PHRASES_WEIGHED)
+    };
+    let guesses = asks_for == AsksFor::Kind && read.is_likely() && chain.is_none();
+    let answered = if guesses && listed.is_empty() && !as_typed {
+        steps.as_slice()
+    } else {
+        &[]
+    };
+    let guessed = read
+        .best_first()
+        .take_while(|(_, share)| guesses && *share >= LEAST_SHARE_OFFERED);
+    let guessed = answered
+        .iter()
+        .flatten()
+        .copied()
+        .chain(guessed.map(|(kind, _)| kind))
+        .filter_map(|kind| {
+            Some((
+                categories::in_words(kind, said, languages)?,
+                vec![vec![kind]],
+            ))
+        });
+    let listed = listed
+        .into_iter()
+        .map(|phrase| (phrase.text, phrase.wanted.steps));
+    let typed = as_typed.then(|| (query.trim(), steps.clone()));
+    let of_the_chain = chain.as_deref().and_then(search_key);
+    let first_found = |rows: &mut dyn Iterator<Item = (&str, Vec<Vec<Kind>>)>,
+                       most: usize|
+     -> Result<Vec<api::Search>> {
+        let mut told = Vec::<Kind>::new();
+        let mut found = Vec::<api::Search>::new();
+        for (text, steps) in rows {
+            if found.len() >= most {
+                break;
+            }
+            let first = steps.first().map_or(&[][..], Vec::as_slice);
+            if first.iter().all(|kind| told.contains(kind))
+                || (of_the_chain.is_some() && search_key(text) == of_the_chain)
+            {
+                continue;
+            }
+            let finds = match around {
+                Some(around) => is_near(state, options, &steps, around, request)?,
+                None => state.places.count_of_kinds(&steps.concat())? > 0,
+            };
+            if finds {
+                told.extend(first);
+                found.push(api::Search {
+                    lists: api::SearchType::Category,
+                    text: text.to_owned(),
+                });
+            }
+        }
+        Ok(found)
+    };
+    let mut kinds = first_found(&mut typed.into_iter().chain(listed), 1)?;
+    if kinds.is_empty() {
+        kinds = first_found(&mut guessed.into_iter(), GUESSES_OFFERED)?;
+    }
+    let chain = chain.map(|text| api::Search {
+        lists: api::SearchType::Chain,
+        text,
+    });
+    Ok(chain.into_iter().chain(kinds).collect())
+}
+
+fn lists_a_kind(query: &str, said: &Said) -> bool {
+    categories::wanted(query, said).is_some_and(|wanted| wanted.here)
+}
+
+fn chain_typed(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    listed: &[TextSearchHit],
+    said: &Said,
+    request: &crate::search::Request,
+) -> Result<Option<String>> {
+    let typed = search_key(&options.query);
+    let tokens = autocomplete_tokens(&options.query);
+    let is_long_enough = long_enough_for_a_kind(&options.query);
+    Branches {
+        places: &state.places,
+        options,
+        request,
+    }
+    .typed_among(listed, |name| {
+        (is_long_enough || search_key(name) == typed)
+            && (is_called(name, &tokens) || name_starts_as(name, &tokens, true))
+            && !lists_a_kind(name, said)
+    })
+}
+
+fn nearest_branch_first(hits: &mut [TextSearchHit], [lon, lat]: [f64; 2], typed: &Typed) {
+    let mut chains = BTreeMap::<(String, String), Vec<(f64, usize)>>::new();
+    for (at, hit) in hits.iter().enumerate() {
+        let away = hit
+            .record
+            .point
+            .map(|point| haversine_m(lon, lat, point.lon, point.lat));
+        if hit.record.layer == Layer::Poi.as_str()
+            && let Some(away) = away.filter(|away| *away <= BIAS_RADIUS_M)
+            && let Some(name) = search_key(&hit.record.name)
+        {
+            let category = hit.record.category.clone().unwrap_or_default();
+            chains.entry((name, category)).or_default().push((away, at));
+        }
+    }
+    let is_stated = |hit: &TextSearchHit| {
+        (0..typed.words.len()).any(|at| !typed.is_in_name(at, hit) && typed.is_around(at, hit))
+    };
+    for branches in chains.into_values() {
+        if branches.len() < 2 || branches.iter().any(|&(_, at)| is_stated(&hits[at])) {
+            continue;
+        }
+        let mut nearest = branches.clone();
+        nearest.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        let nearest = nearest.into_iter().map(|(_, from)| hits[from].clone());
+        for (hit, (_, at)) in nearest.collect::<Vec<_>>().into_iter().zip(branches) {
+            hits[at] = hit;
+        }
+    }
 }
 
 const ACCESS_POINT_M: f64 = 500.0;
 
-fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSearchHit> {
+fn places_before_their_access_points(
+    state: &AppState,
+    mut hits: Vec<TextSearchHit>,
+) -> Result<Vec<TextSearchHit>> {
     let is_access = |hit: &TextSearchHit| {
         hit.record
             .category
             .as_deref()
             .is_some_and(categories::is_access_point)
     };
-    let extends = |long: &str, short: &str| {
-        long.strip_prefix(short)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    };
+    let mut is_known = Vec::with_capacity(hits.len());
+    for hit in &hits {
+        let prominence = state.pack.records().prominence(hit.record_id)?;
+        is_known.push(
+            hit.record.layer == Layer::Poi.as_str()
+                && prominence.is_some_and(|prominence| prominence.linked),
+        );
+    }
     let names = hits
         .iter()
         .map(|hit| search_key(&hit.record.name))
@@ -1227,7 +1483,10 @@ fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSe
                 && names[at]
                     .as_deref()
                     .zip(names[other].as_deref())
-                    .is_some_and(|(access, place)| extends(access, place))
+                    .is_some_and(|(access, place)| {
+                        crate::search::name_has(access, place)
+                            || (is_known[other] && crate::search::name_has(place, access))
+                    })
                 && hits[at]
                     .record
                     .point
@@ -1246,10 +1505,8 @@ fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSe
         }
     }
     let mut slots = hits.drain(..).map(Some).collect::<Vec<_>>();
-    order
-        .into_iter()
-        .filter_map(|at| slots[at].take())
-        .collect()
+    let ordered = order.into_iter().filter_map(|at| slots[at].take());
+    Ok(ordered.collect())
 }
 
 fn caller_at(state: &AppState, lon: f64, lat: f64) -> Result<Arc<crate::search::Caller>> {
@@ -1338,9 +1595,10 @@ pub(crate) async fn of_categories(
     let collection = state
         .lookups
         .run(Class::Standard, move || {
-            let hits = pois_of_categories(
+            let kinds = categories.into_iter().map(Kind::from).collect::<Vec<_>>();
+            let hits = pois_of_kinds(
                 &worker,
-                &categories,
+                &kinds,
                 around,
                 limit,
                 &countries,
@@ -1363,30 +1621,111 @@ pub(crate) async fn of_categories(
 }
 
 const MIN_KIND_CHARS: usize = 3;
+const PHRASES_TRIED: usize = 3;
+const PHRASES_WEIGHED: usize = 12;
+const LEAST_SHARE_OFFERED: f32 = 0.05;
+const GUESSES_OFFERED: usize = 2;
 
 fn long_enough_for_a_kind(query: &str) -> bool {
     autocomplete_tokens(query).concat().chars().count() >= MIN_KIND_CHARS
 }
 
-fn kind_said_here(
-    state: &AppState,
-    query: &str,
-    languages: &api::Languages,
-    caller: &crate::search::Caller,
-) -> bool {
-    let local = caller
+fn said_at(state: &AppState, languages: &api::Languages, caller: &crate::search::Caller) -> Said {
+    let mut spoken = caller
         .areas
         .iter()
         .flat_map(|&area| state.pack.default_languages(area))
+        .map(str::to_string)
         .collect::<Vec<_>>();
-    if local.is_empty() {
-        return true;
+    if !spoken.is_empty() {
+        spoken.push("en".to_string());
+        spoken.extend(languages.codes().iter().cloned());
     }
-    let spoken = std::iter::once("en")
-        .chain(languages.codes().iter().map(String::as_str))
-        .chain(local)
-        .collect::<Vec<_>>();
-    categories::said_in(query, &spoken)
+    Said {
+        country: caller.country.map(|country| country.to_string()),
+        languages: spoken,
+        here: false,
+    }
+}
+
+fn named_as_typed(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
+    let mut named = suggest(&state.searcher, &state.places, options, typed)?;
+    if named.is_empty() {
+        named = state.searcher.short_named(options, typed.request())?;
+        named.extend(state.places.short_named(options, typed.request())?);
+    }
+    Ok(named)
+}
+
+fn pois_as_typed(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
+    let named = state.places.autocomplete_candidates(options, typed)?;
+    if named.is_empty() {
+        return state.places.short_named(options, typed.request());
+    }
+    Ok(named)
+}
+
+struct Nearest {
+    hits: Vec<TextSearchHit>,
+    called_as_typed: usize,
+    leading: usize,
+    asked: AskedKinds,
+}
+
+struct AskedKinds {
+    asks_for: AsksFor,
+    steps: Vec<Vec<Kind>>,
+    as_typed: bool,
+    around: Option<[f64; 2]>,
+}
+
+impl AskedKinds {
+    fn none(focus: Option<[f64; 2]>) -> Self {
+        Self {
+            asks_for: AsksFor::Kind,
+            steps: Vec::new(),
+            as_typed: false,
+            around: focus,
+        }
+    }
+
+    fn is_a_kind_as_typed(&self) -> bool {
+        self.as_typed && self.asks_for == AsksFor::Kind
+    }
+
+    fn name(focus: Option<[f64; 2]>) -> Self {
+        Self {
+            asks_for: AsksFor::Name,
+            ..Self::none(focus)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lists {
+    Names,
+    Kinds,
+}
+
+#[derive(Clone, Copy)]
+struct Answers {
+    typos: bool,
+    lists: Lists,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsksFor {
+    Kind,
+    KindThere,
+    Name,
 }
 
 fn nearest_of_category(
@@ -1394,40 +1733,48 @@ fn nearest_of_category(
     options: &TextAutocompleteOptions,
     limit: usize,
     named: Vec<TextSearchHit>,
-    typos: bool,
-    said_here: impl FnOnce() -> Result<bool>,
+    Answers { typos, lists }: Answers,
+    said: &Said,
     typed_places: &TypedPlaces<'_>,
-) -> Result<(Vec<TextSearchHit>, usize)> {
-    let (named, exact_poi) =
-        prefer_poi_names(state, options, limit, named, typed_places.request())?;
-    let exact = categories::of_request(&options.query);
-    let may_lead = long_enough_for_a_kind(&options.query)
-        || exact.as_ref().is_some_and(|request| request.whole) && said_here()?;
-    if !may_lead {
-        return Ok((named, 0));
-    }
-    let tokens = autocomplete_tokens(&options.query);
-    let said = named.iter().filter(|hit| says_name(&options.query, hit));
-    let (request, through_typo) = match exact {
-        Some(request) => (request, false),
-        None if !typos || explained(&options.query, said, LastWord::MayBeBegun) => {
-            return Ok((named, 0));
-        }
-        None => match categories::of_request_with(&options.query, category_typo) {
-            Some(request) => (
-                categories::Request {
-                    whole: false,
-                    ..request
-                },
-                true,
-            ),
-            None => return Ok((named, 0)),
-        },
+) -> Result<Nearest> {
+    let as_named = |hits| Nearest {
+        hits,
+        called_as_typed: 0,
+        leading: 0,
+        asked: AskedKinds::none(options.focus),
     };
-    if exact_poi && !request.whole {
-        return Ok((named, 0));
+    let (mut named, by_name) =
+        prefer_poi_names(state, options, limit, named, typed_places.request())?;
+    let called_so = settlements_known_as(state, options, said)?;
+    for (hit, _) in &called_so {
+        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+            named.push(hit.clone());
+        }
     }
+    let listed = categories::of_request(&options.query, &|words| categories::wanted(words, said));
+    let exact = match listed {
+        Some(request) => Some(request),
+        None => surely_misspelt(state, options, said, &named, typed_places.request())?,
+    };
+    let here = exact
+        .as_ref()
+        .is_some_and(|request| request.whole && request.wanted.here);
+    let may_lead = long_enough_for_a_kind(&options.query) || here;
+    if !may_lead {
+        return Ok(as_named(named));
+    }
+    let whole = exact.as_ref().is_some_and(|request| request.whole);
+    let of_a_brand = if exact.is_none() && !typos {
+        let beside = of_a_brand_beside(state, options, said, &named, typed_places)?.0;
+        if beside.is_none() {
+            return Ok(as_named(named));
+        }
+        beside
+    } else {
+        None
+    };
     let typed = search_key(&options.query);
+    let tokens = autocomplete_tokens(&options.query);
     let near = |hit: &TextSearchHit| {
         options.focus.is_some_and(|[lon, lat]| {
             hit.record
@@ -1435,25 +1782,122 @@ fn nearest_of_category(
                 .is_some_and(|point| haversine_m(lon, lat, point.lon, point.lat) <= BIAS_RADIUS_M)
         })
     };
-    let named_near = named
-        .first()
-        .is_some_and(|hit| near(hit) && search_key(&hit.record.name) == typed)
-        || (!request.whole
-            && named
-                .iter()
-                .any(|hit| near(hit) && name_starts_as(&hit.record.name, &tokens, false)));
-    if named_near && !request.whole {
-        return Ok((named, 0));
+    let is_typed = named
+        .iter()
+        .map(|hit| is_typed_as(state, hit, &tokens))
+        .collect::<Result<Vec<_>>>()?;
+    let asked_by_name = if whole {
+        let steps = exact.iter().flat_map(|request| &request.wanted.steps);
+        let kinds = steps.flatten().copied().collect::<Vec<_>>();
+        named.iter().any(|hit| {
+            near(hit)
+                && hit.record.brand.is_some()
+                && search_key(&hit.record.name) == typed
+                && !crate::search::is_of_kinds(hit, &kinds)
+        })
+    } else {
+        let asks_for_a_kind = || {
+            asks::read(&options.query).is_sure()
+                || !categories::becoming(&options.query, said, &Weights::default(), 1).is_empty()
+        };
+        let is_named_first = |hit: &TextSearchHit| {
+            names_of(hit)
+                .map(autocomplete_tokens)
+                .any(|name| !name.is_empty() && tokens.starts_with(&name))
+        };
+        by_name.is_some_and(|by_name| {
+            by_name == ByName::Whole || named.iter().any(is_named_first) || !asks_for_a_kind()
+        }) || named
+            .iter()
+            .zip(&is_typed)
+            .any(|(hit, is_typed)| near(hit) && *is_typed)
+            || names_an_area_or_street(state, &named, &options.query)?
+            || (exact.is_none() && is_wholly_named(&named, &options.query))
+    };
+    let asked = if of_a_brand.is_some() {
+        of_a_brand
+    } else if !asked_by_name {
+        let asked = request_and_where(state, options, said, &named, typos, typed_places)?;
+        if asked.is_none() && named.is_empty() && options.focus.is_some() {
+            let from_nowhere = TextAutocompleteOptions {
+                focus: None,
+                ..options.clone()
+            };
+            request_and_where(state, &from_nowhere, said, &named, typos, typed_places)?
+                .filter(|asked| asked.request.place.is_some())
+        } else {
+            asked
+        }
+    } else if !whole
+        && by_name != Some(ByName::Whole)
+        && !named
+            .iter()
+            .any(|hit| near(hit) && is_called(&hit.record.name, &tokens))
+    {
+        of_a_brand_beside(state, options, said, &named, typed_places)?.0
+    } else {
+        None
+    };
+    if asked_by_name && asked.is_none() {
+        return Ok(Nearest {
+            asked: AskedKinds::name(options.focus),
+            ..as_named(named)
+        });
     }
-    let focus = match &request.place {
-        None => options.focus,
-        Some(words) => place_named(state, options, words, through_typo, typed_places)?,
+    let typed_words = Typed::of(&options.query);
+    let is_spelt_so = |hit: &TextSearchHit, is_typed: bool| {
+        is_typed
+            || crate::search::name_has(&hit.record.name, &options.query)
+            || typed_words.are_all_said(hit)
     };
-    let (Some(focus), categories) = (focus, request.categories) else {
-        return Ok((named, 0));
+    let Some(Asked {
+        request,
+        focus,
+        called,
+    }) = asked
+    else {
+        let is_listed = || {
+            whole || !categories::becoming(&options.query, said, &Weights::default(), 1).is_empty()
+        };
+        let mut named = named;
+        if options.focus.is_none() && typos {
+            let is_listed = is_listed();
+            if is_listed || asks::read(&options.query).is_sure() {
+                let mut kept = Vec::with_capacity(named.len());
+                for (hit, is_typed) in named.into_iter().zip(is_typed) {
+                    if is_spelt_so(&hit, is_typed)
+                        || (!is_listed && is_begun_or_misspelt(state, &hit, said, &tokens)?)
+                    {
+                        kept.push(hit);
+                    }
+                }
+                named = kept;
+            }
+        }
+        let whole = exact.filter(|request| request.whole);
+        if whole.is_none() && is_known_as(state, options.focus, &named, &options.query)? {
+            return Ok(Nearest {
+                asked: AskedKinds::name(options.focus),
+                ..as_named(named)
+            });
+        }
+        return Ok(Nearest {
+            asked: AskedKinds {
+                as_typed: whole.is_some(),
+                steps: whole.map_or_else(Vec::new, |request| request.wanted.steps),
+                ..AskedKinds::none(options.focus)
+            },
+            ..as_named(named)
+        });
     };
-    let of_kinds = |kinds: &[&'static str]| {
-        pois_of_categories(
+    let steps = &request.wanted.steps;
+    let of_wanted = |hit: &TextSearchHit| {
+        steps
+            .iter()
+            .any(|kinds| crate::search::is_of_kinds(hit, kinds))
+    };
+    let of_kinds = |kinds: &[Kind]| {
+        pois_of_kinds(
             state,
             kinds,
             Some((focus, BIAS_RADIUS_M)),
@@ -1463,31 +1907,1564 @@ fn nearest_of_category(
             typed_places.request(),
         )
     };
-    let narrow = categories::named_by(&request.kind);
-    let mut hits = if narrow.is_empty() || narrow.len() == categories.len() {
-        of_kinds(&categories)?
-    } else {
-        let mut hits = of_kinds(&narrow)?;
-        for hit in of_kinds(&categories)? {
-            if hits.len() < limit && !hits.iter().any(|kept| kept.record_id == hit.record_id) {
-                hits.push(hit);
+    let away = |hit: &TextSearchHit| {
+        hit.record.point.map_or(f64::INFINITY, |point| {
+            haversine_m(focus[0], focus[1], point.lon, point.lat)
+        })
+    };
+    let mut sorts = steps
+        .iter()
+        .flatten()
+        .map(|kind| kind.category)
+        .collect::<Vec<_>>();
+    if steps.iter().flatten().any(|kind| kind.is_cuisine()) {
+        sorts.extend(categories::presets_for_word("food"));
+    }
+    let may_have_it = |hit: &TextSearchHit| {
+        hit.record
+            .category
+            .as_deref()
+            .is_some_and(|category| categories::holds(&sorts, category))
+    };
+    let mut called = called;
+    let is_a_guess = categories::wanted(&request.words, said).is_none();
+    let is_only_a_guess = is_a_guess && called.is_empty();
+    if lists == Lists::Names && called.is_empty() {
+        called = looked_around(state, options, &request, focus, typed_places)?;
+    }
+    let kind_words = Some(autocomplete_tokens(&request.words)).filter(|words| *words != tokens);
+    let kind_words = kind_words.unwrap_or_default();
+    let kind_words = |hit: &TextSearchHit| {
+        if of_wanted(hit) {
+            kind_words.as_slice()
+        } else {
+            &[]
+        }
+    };
+    let asked_words = search_key(&request.words);
+    let is_spelt_out = categories::is_listed_here(&request.words, said);
+    let is_called_just_so = |hit: &TextSearchHit| {
+        request.whole
+            && near(hit)
+            && !is_street_or_address(hit)
+            && search_key(&hit.record.name) == asked_words
+            && (hit.record.brand.is_some() || !(is_spelt_out || of_wanted(hit)))
+    };
+    let typed_name = |hit: &&TextSearchHit| {
+        let kind_words = if is_a_guess { &[] } else { kind_words(hit) };
+        let is_there = is_only_a_guess
+            && request.place.is_some()
+            && hit.record.layer == Layer::Poi.as_str()
+            && away(hit) <= BIAS_RADIUS_M;
+        is_there
+            || is_called_just_so(hit)
+            || is_signed_as(hit, &options.query)
+            || (!whole && typed_words.is_the_name_of(hit, said, near(hit), kind_words))
+            || (!whole && near(hit) && typed_words.are_all_in_name(hit))
+    };
+    called.extend(named.iter().filter(typed_name).cloned());
+    let mut known_afar = None;
+    if request.whole
+        && request.wanted.here
+        && let Some(asked_words) = &asked_words
+    {
+        for (hit, from) in called_so {
+            if !is_a_town_called(state, &hit, asked_words, said)? {
+                continue;
+            }
+            match from {
+                KnownFrom::Near | KnownFrom::Everywhere => called.push(hit),
+                KnownFrom::Afar => known_afar = known_afar.or(Some(hit)),
             }
         }
-        hits
+    }
+    let left_unsaid = |hit: &TextSearchHit| {
+        let kind_words = kind_words(hit);
+        let is_said = |at: usize| {
+            kind_words.contains(&typed_words.words[at])
+                || typed_words.is_around(at, hit)
+                || typed_words.is_in_name(at, hit)
+        };
+        let unsaid = (0..tokens.len()).filter(|&at| !is_said(at)).count();
+        let own = autocomplete_tokens(&hit.record.name).len();
+        (unsaid, own.saturating_sub(tokens.len() - unsaid))
     };
+    let rank = |step: usize, hit: &TextSearchHit| {
+        let away = away(hit);
+        let is_called = called.iter().any(|kept| kept.record_id == hit.record_id);
+        let unsaid = if is_called {
+            left_unsaid(hit)
+        } else {
+            (usize::MAX, usize::MAX)
+        };
+        let (typed, more) = unsaid;
+        let is_in_name = |at: &usize| typed_words.is_in_name(*at, hit);
+        let in_name = if is_called {
+            (0..tokens.len()).filter(is_in_name).count()
+        } else {
+            0
+        };
+        let in_name = std::cmp::Reverse(in_name);
+        ((typed, away > TOWN_RADIUS_M, in_name, more, step), away)
+    };
+    let is_named = |hit: &TextSearchHit| crate::search::name_has(&hit.record.name, &request.words);
+    let has_the_words = |hit: &&TextSearchHit| {
+        lists == Lists::Kinds
+            && away(hit) <= BIAS_RADIUS_M
+            && (of_wanted(hit) || may_have_it(hit))
+            && is_named(hit)
+    };
+    let mut found = named
+        .iter()
+        .filter(has_the_words)
+        .chain(&called)
+        .map(|hit| (rank(usize::from(!is_named(hit)), hit), hit.clone()))
+        .collect::<Vec<_>>();
+    found.sort_by_key(|(_, hit)| hit.record_id);
+    found.dedup_by_key(|(_, hit)| hit.record_id);
+    let listed = match lists {
+        Lists::Names => &[],
+        Lists::Kinds => steps.as_slice(),
+    };
+    for (step, kinds) in listed.iter().enumerate() {
+        let in_town = found.iter().filter(|(((_, far, ..), _), _)| !far).count();
+        if step > 0 && in_town >= limit {
+            break;
+        }
+        for hit in of_kinds(kinds)? {
+            if !found
+                .iter()
+                .any(|(_, kept)| kept.record_id == hit.record_id)
+            {
+                found.push((rank(step, &hit), hit));
+            }
+        }
+    }
+    found.sort_by(|((group, away), _), ((other, other_away), _)| {
+        group.cmp(other).then(away.total_cmp(other_away))
+    });
+    let called_as_typed = found
+        .iter()
+        .take(limit)
+        .take_while(|(rank, _)| rank.0.0 == 0);
+    let called_as_typed = called_as_typed.count();
+    let mut hits = found
+        .into_iter()
+        .map(|(_, hit)| hit)
+        .take(limit)
+        .collect::<Vec<_>>();
+    let of_a_brand = request.wanted.steps.is_empty();
+    let may_be_a_street = || {
+        named
+            .iter()
+            .any(|hit| is_street_or_address(hit) && may_be_typing(hit, &tokens))
+    };
+    let is_as_listed = request.whole && is_spelt_out;
+    let as_typed = !of_a_brand && !is_a_guess && (is_as_listed || !may_be_a_street());
+    let asked = AskedKinds {
+        asks_for: match &request.place {
+            _ if of_a_brand => AsksFor::Name,
+            None => AsksFor::Kind,
+            Some(_) if as_typed => AsksFor::KindThere,
+            Some(_) => AsksFor::Name,
+        },
+        steps: steps.clone(),
+        as_typed,
+        around: Some(focus),
+    };
+    if hits.is_empty() && lists == Lists::Names {
+        let is_kept = |(hit, is_typed): &(TextSearchHit, bool)| {
+            !(request.whole && as_typed) || is_spelt_so(hit, *is_typed)
+        };
+        let named = named.into_iter().zip(is_typed).filter(is_kept);
+        return Ok(Nearest {
+            asked,
+            ..as_named(named.map(|(hit, _)| hit).collect())
+        });
+    }
     if hits.is_empty() {
-        return Ok((named, 0));
+        return Ok(as_named(named));
+    }
+    if let Some(town) = known_afar {
+        let row = called_as_typed.max(crate::search::WEAK_ROW);
+        hits.insert(row.min(hits.len()), town);
+        hits.truncate(limit);
     }
     for hit in &mut hits {
         hit.highlights = typed_highlights(&options.query, &hit.record.label);
     }
-    let kind = if request.whole { hits.len() } else { 0 };
-    for hit in named {
-        if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
-            hits.push(hit);
+    let leads = here
+        || (said.here && !is_a_guess)
+        || of_a_brand
+        || !called.is_empty()
+        || (!request.whole && !is_known_as(state, options.focus, &named, &options.query)?);
+    let (called_as_typed, leading) = if leads {
+        (called_as_typed, hits.len())
+    } else {
+        (0, 0)
+    };
+    let is_foreign = !is_a_guess && !request.wanted.here;
+    let (mut ordered, mut rest) = (Vec::new(), Vec::new());
+    for (hit, is_typed) in named.into_iter().zip(is_typed) {
+        if !leads && is_typed && (is_foreign || near(&hit)) {
+            ordered.push(hit);
+        } else {
+            rest.push(hit);
         }
     }
-    Ok((hits, kind))
+    for hit in hits.into_iter().chain(rest) {
+        if !ordered.iter().any(|kept| kept.record_id == hit.record_id) {
+            ordered.push(hit);
+        }
+    }
+    Ok(Nearest {
+        hits: ordered,
+        called_as_typed,
+        leading,
+        asked,
+    })
+}
+
+fn is_half_a_name(words: &str, named: &[TextSearchHit], focus: Option<[f64; 2]>) -> bool {
+    let tokens = autocomplete_tokens(words);
+    focus.is_some_and(|focus| {
+        nearby(named, focus).any(|hit| {
+            let name = &hit.record.name;
+            is_called(name, &tokens) && !crate::search::name_has(name, words)
+        })
+    })
+}
+
+fn is_called_so_and_is_no(hit: &TextSearchHit, words: &str, steps: &[Vec<Kind>]) -> bool {
+    is_just_called(hit, words) && !crate::search::is_of_kinds(hit, &steps.concat())
+}
+
+fn surely_misspelt(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    named: &[TextSearchHit],
+    request: &crate::search::Request,
+) -> Result<Option<categories::Request>> {
+    let query = &options.query;
+    if is_half_a_name(query, named, options.focus) {
+        return Ok(None);
+    }
+    let is_spoken = |word: &str| categories::wanted(word, said).is_some_and(|wanted| wanted.here);
+    let Some(kinds) = kind_typo(query, is_spoken) else {
+        return Ok(None);
+    };
+    let steps = vec![kinds];
+    let read = asks::read(query);
+    let guessed = [steps.clone(), read.steps()].concat();
+    if !read.is_sure()
+        || read.is_surely_not(&steps)
+        || named
+            .iter()
+            .any(|hit| is_called_so_and_is_no(hit, query, &guessed))
+        || names_an_area_or_street(state, named, query)?
+        || may_mean_an_area(state, options, said, named, request)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(categories::Request {
+        words: search_key(query).unwrap_or_default(),
+        wanted: Wanted { steps, here: true },
+        place: None,
+        beside: None,
+        linked: false,
+        place_is_a_town: false,
+        whole: true,
+    }))
+}
+
+fn is_known_as(
+    state: &AppState,
+    focus: Option<[f64; 2]>,
+    places: &[TextSearchHit],
+    query: &str,
+) -> Result<bool> {
+    for hit in places {
+        let is_named = crate::search::name_has(&hit.record.name, query)
+            || area_names(state, hit)?
+                .iter()
+                .any(|name| crate::search::name_has(name, query));
+        if is_named
+            && (hit.record.layer != Layer::Poi.as_str()
+                || focus.is_none_or(|focus| nearby(std::slice::from_ref(hit), focus).count() > 0)
+                || state
+                    .pack
+                    .records()
+                    .prominence(hit.record_id)?
+                    .is_some_and(|prominence| prominence.linked))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_just_called(hit: &TextSearchHit, words: &str) -> bool {
+    let own = categories::without_joining_words(words);
+    hit.record.layer == Layer::Poi.as_str()
+        && own.is_some()
+        && names_of(hit).any(|name| categories::without_joining_words(name) == own)
+}
+
+fn is_whole_name(hit: &TextSearchHit, words: &str) -> bool {
+    names_of(hit).any(|name| search_key(name).as_deref() == Some(words))
+}
+
+fn is_named(places: &[TextSearchHit], query: &str) -> bool {
+    places
+        .iter()
+        .any(|hit| crate::search::name_has(&hit.record.name, query))
+}
+
+struct Asked {
+    request: categories::Request,
+    focus: [f64; 2],
+    called: Vec<TextSearchHit>,
+}
+
+fn unsure(steps: Vec<Vec<Kind>>) -> Wanted {
+    Wanted { steps, here: false }
+}
+
+fn guess(words: String, steps: Vec<Vec<Kind>>) -> categories::Request {
+    categories::Request {
+        words,
+        wanted: unsure(steps),
+        place: None,
+        beside: None,
+        linked: false,
+        place_is_a_town: false,
+        whole: false,
+    }
+}
+
+fn guess_beside(split: categories::Split, steps: Vec<Vec<Kind>>) -> categories::Request {
+    categories::Request {
+        place: Some(split.place),
+        beside: Some(split.beside),
+        ..guess(split.what, steps)
+    }
+}
+
+fn of_a_brand_beside(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    named: &[TextSearchHit],
+    typed_places: &TypedPlaces<'_>,
+) -> Result<(Option<Asked>, Vec<Asked>)> {
+    let typed = Typed::of(&options.query);
+    if named.iter().any(|hit| typed.is_a_road_as(hit)) {
+        return Ok((None, Vec::new()));
+    }
+    let left_by_name = typed.least_unsaid(named);
+    let mut beside_the_unknown = Vec::new();
+    let typed_key = search_key(&options.query).unwrap_or_default();
+    let mut splits = categories::splits(&options.query);
+    splits.retain(|split| {
+        split.written.chars().count() >= 2
+            && long_enough_for_a_kind(&split.place)
+            && categories::wanted(&split.what, said).is_none()
+            && !categories::wanted(&split.place, said).is_some_and(|wanted| wanted.here)
+    });
+    splits.sort_by_key(|split| split.linked && !typed_key.starts_with(&split.written));
+    let beside_anything = splits.iter().filter(|split| split.linked).cloned();
+    let beside_anything = beside_anything.map(|split| (split, Beside::Anywhere));
+    let beside_the_known = splits.iter().cloned().map(|split| {
+        let beside = if split.linked {
+            Beside::TownOrKnown
+        } else {
+            Beside::Town
+        };
+        (split, beside)
+    });
+    for (split, beside) in beside_the_known.chain(beside_anything) {
+        let (written, what) = (split.written.clone(), split.what.clone());
+        let request = guess_beside(split, Vec::new());
+        let at = area_named(state, options, &request, beside, typed_places)?;
+        let Some(focus) = at.or(options.focus) else {
+            continue;
+        };
+        let mut called = of_a_name(state, options, &written, focus, typed_places.request())?;
+        if called.is_empty() && what != written {
+            called = of_a_name(state, options, &what, focus, typed_places.request())?;
+        }
+        if called.is_empty() || (at.is_some() && left_by_name < typed.least_unsaid(&called)) {
+            continue;
+        }
+        let asked = Asked {
+            request,
+            focus,
+            called,
+        };
+        if at.is_some() {
+            return Ok((Some(asked), beside_the_unknown));
+        }
+        if beside != Beside::Anywhere {
+            beside_the_unknown.push(asked);
+        }
+    }
+    Ok((None, beside_the_unknown))
+}
+
+fn request_and_where(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    named: &[TextSearchHit],
+    typos: bool,
+    typed_places: &TypedPlaces<'_>,
+) -> Result<Option<Asked>> {
+    let branded = |request: &categories::Request| -> Result<Option<Asked>> {
+        let Some(focus) = options.focus else {
+            return Ok(None);
+        };
+        let place = request.place.as_ref();
+        let place = place.filter(|place| !request.linked && request.beside.as_ref() != Some(place));
+        let beside = request.beside.iter().chain(place);
+        let is_an_area = area_named(state, options, request, Beside::Town, typed_places)?.is_some();
+        for words in beside {
+            let wanted = &request.wanted;
+            let called = of_a_place_named(
+                state,
+                options,
+                said,
+                PlaceWords { words, is_an_area },
+                focus,
+                wanted,
+                typed_places,
+            )?;
+            if !called.is_empty() {
+                return Ok(Some(Asked {
+                    request: request.clone(),
+                    focus,
+                    called,
+                }));
+            }
+        }
+        Ok(None)
+    };
+    let placed = |request: categories::Request, beside: Beside| -> Result<Option<Asked>> {
+        let beside = if request.place_is_a_town {
+            Beside::Town
+        } else {
+            beside
+        };
+        let found = if request.place.is_none() {
+            options.focus
+        } else {
+            area_named(state, options, &request, beside, typed_places)?.filter(|at| {
+                !said.here
+                    || options.focus.is_some_and(|focus| {
+                        haversine_m(focus[0], focus[1], at[0], at[1]) <= BIAS_RADIUS_M
+                    })
+            })
+        };
+        Ok(found.map(|focus| Asked {
+            request,
+            focus,
+            called: Vec::new(),
+        }))
+    };
+    let query = &options.query;
+    let read = asks::read(query);
+    let mut listed = categories::of_requests(query, &|words| categories::wanted(words, said));
+    listed.retain(|request| {
+        request.wanted.here || !asks::read(&request.words).is_surely_not(&request.wanted.steps)
+    });
+    if listed.is_empty() {
+        listed.extend(surely_misspelt(
+            state,
+            options,
+            said,
+            named,
+            typed_places.request(),
+        )?);
+    }
+    let named_so = named_beside_its_kind(state, options, said, &listed, typed_places)?;
+    if let Some(asked) = named_so {
+        return Ok(Some(asked));
+    }
+    let mut wider = None;
+    let mut listed_beside_a_place = Vec::new();
+    for request in listed {
+        let words = request.place.as_ref().filter(|_| !request.linked);
+        let beside = words.map_or_else(Vec::new, |words| {
+            categories::wanted(words, said).map_or_else(
+                || kind_typo(words, |_| true).into_iter().collect(),
+                |wanted| wanted.steps,
+            )
+        });
+        if beside.is_empty() {
+            listed_beside_a_place.push(request);
+            continue;
+        }
+        if let Some(words) = words.filter(|words| categories::wanted(words, said).is_none()) {
+            if let Some(asked) = branded(&request)? {
+                return Ok(Some(asked));
+            }
+            if place_named(state, options, words, Beside::Town, typed_places)?.is_some() {
+                listed_beside_a_place.push(request);
+                continue;
+            }
+        }
+        let asked = &request.wanted.steps;
+        for steps in [
+            categories::both(&beside, asked),
+            categories::both(asked, &beside),
+        ] {
+            let request = guess(search_key(query).unwrap_or_default(), steps);
+            let found = match options.focus {
+                Some(focus) => is_near(
+                    state,
+                    options,
+                    &request.wanted.steps,
+                    focus,
+                    typed_places.request(),
+                )?,
+                None => false,
+            };
+            if found {
+                return placed(request, Beside::Town);
+            }
+        }
+        if let Some(words) = words
+            && is_a_town_meant(state, options, words, said)?
+        {
+            listed_beside_a_place.push(request);
+            continue;
+        }
+        if let Some(asked) = branded(&request)? {
+            return Ok(Some(asked));
+        }
+        wider.get_or_insert_with(|| guess(request.words, request.wanted.steps));
+    }
+    let listed = listed_beside_a_place;
+    let typed = Typed::of(query);
+    let is_a_name_here = named.iter().any(|hit| typed.are_all_in_name(hit));
+    let (of_an_area, of_brands) = of_a_brand_beside(state, options, said, named, typed_places)?;
+    if of_an_area.is_some() {
+        return Ok(of_an_area);
+    }
+    for request in &listed {
+        if let Some(asked) = branded(request)? {
+            return Ok(Some(asked));
+        }
+        let kinds = request.wanted.steps.concat();
+        let beside_the_kind = of_brands.iter().find(|asked| {
+            let of_kind = |hit| crate::search::is_of_kinds(hit, &kinds);
+            asked.request.place.as_ref() == Some(&request.words) && asked.called.iter().any(of_kind)
+        });
+        if let Some(asked) = beside_the_kind {
+            return Ok(Some(Asked {
+                request: request.clone(),
+                focus: asked.focus,
+                called: asked.called.clone(),
+            }));
+        }
+    }
+    if let Some(request) = listed.first()
+        && let Some(asked) = placed(
+            request.clone(),
+            match request.linked {
+                _ if is_a_name_here && read.is_surely_not(&request.wanted.steps) => Beside::Town,
+                true => Beside::Anywhere,
+                false => Beside::TownOrKnown,
+            },
+        )?
+    {
+        return Ok(Some(asked));
+    }
+    let steps = read.steps();
+    let is_no_guess = |hit| {
+        let is_near = options.focus.is_some_and(|focus| is_near_to(hit, focus));
+        let is_no_such_kind = || !crate::search::is_of_kinds(hit, &steps.concat());
+        is_called_so_and_is_no(hit, query, &steps)
+            || (is_near
+                && !read.is_sure()
+                && crate::search::name_nearly_has(&hit.record.name, query))
+            || (is_near && typed.words.len() > 1 && typed.are_all_in_name(hit) && is_no_such_kind())
+            || typed.is_a_road_as(hit)
+    };
+    if !typos || is_known_as(state, options.focus, named, query)? || named.iter().any(is_no_guess) {
+        return Ok(None);
+    }
+    let kinds = read.steps().concat();
+    let beside_no_place = |asked: &Asked| {
+        let place = asked.request.place.as_deref();
+        place.is_none_or(|place| !asks::read(place).is_somewhere())
+            && asked
+                .called
+                .iter()
+                .any(|hit| crate::search::is_of_kinds(hit, &kinds))
+    };
+    if let Some(asked) = of_brands.into_iter().find(beside_no_place) {
+        return Ok(Some(asked));
+    }
+
+    let ending = categories::becoming(query, said, read.weights(), PHRASES_TRIED);
+    if !ending.is_empty() {
+        let steps = ending.into_iter().flat_map(|phrase| phrase.wanted.steps);
+        let request = categories::Request {
+            words: search_key(query).unwrap_or_default(),
+            wanted: Wanted {
+                steps: steps.collect(),
+                here: false,
+            },
+            place: None,
+            beside: None,
+            linked: false,
+            place_is_a_town: false,
+            whole: false,
+        };
+        return placed(request, Beside::Town);
+    }
+    let misspelt = categories::of_request(query, &|words| {
+        kind_typo(words, |_| true).map(|kinds| unsure(vec![kinds]))
+    })
+    .filter(|request| !is_half_a_name(&request.words, named, options.focus))
+    .map(|request| categories::Request {
+        whole: false,
+        ..request
+    });
+    if let Some(request) = misspelt.clone().filter(|request| request.place.is_some()) {
+        if let Some(asked) = branded(&request)? {
+            return Ok(Some(asked));
+        }
+        if let Some(asked) = placed(request, Beside::Town)? {
+            return Ok(Some(asked));
+        }
+    }
+    let mut elsewhere = false;
+    let mut parts = Vec::new();
+    let splits = categories::splits(query);
+    for split in &splits {
+        if names_an_area_or_street(state, named, &split.what)?
+            && (asks::read(&split.what).is_sure()
+                || place_named(state, options, &split.place, Beside::Town, typed_places)?.is_some())
+        {
+            return Ok(None);
+        }
+    }
+    for split in splits {
+        let what = asks::read(&split.what);
+        if !what.is_sure() {
+            continue;
+        }
+        let place = asks::read(&split.place);
+        elsewhere |= place.is_somewhere() || (split.linked && !place.is_sure());
+        let is_linked = split.linked;
+        let request = guess_beside(split, what.steps());
+        if let Some(asked) = branded(&request)? {
+            return Ok(Some(asked));
+        }
+        let beside = if is_linked {
+            Beside::Anywhere
+        } else {
+            Beside::Town
+        };
+        if let Some(asked) = placed(request.clone(), beside)? {
+            return Ok(Some(asked));
+        }
+        parts.push(request);
+    }
+    let is_named_so = |request: &categories::Request| {
+        let kinds = request.wanted.steps.concat();
+        let place = request.place.as_deref();
+        place.is_some_and(categories::is_in_no_phrase)
+            && named.iter().any(|hit| {
+                crate::search::name_has(&hit.record.name, query)
+                    && crate::search::is_of_kinds(hit, &kinds)
+            })
+    };
+    if listed.first().is_some_and(is_named_so) {
+        return Ok(None);
+    }
+    let beside_the_unknown = listed.first().cloned().filter(|request| {
+        let place = request.place.as_deref();
+        !elsewhere && place.is_some_and(|place| !asks::read(place).is_somewhere())
+    });
+    let of_a_part = parts
+        .into_iter()
+        .chain(misspelt.clone())
+        .chain(listed.into_iter().rev())
+        .max_by_key(|request| request.words.split_whitespace().count());
+    let guessed = misspelt
+        .filter(|request| request.place.is_none() && !read.is_surely_not(&request.wanted.steps))
+        .or_else(|| {
+            let words = search_key(query).filter(|_| read.is_likely());
+            words.map(|words| guess(words, read.steps()))
+        });
+    let request = if elsewhere && !said.here {
+        None
+    } else if guessed.is_some()
+        && !may_mean_an_area(state, options, said, named, typed_places.request())?
+    {
+        guessed
+    } else if said.here {
+        of_a_part.or(wider)
+    } else {
+        wider
+    };
+    let Some((request, focus)) = request.zip(options.focus) else {
+        return match beside_the_unknown {
+            Some(request) => placed(request, Beside::Anywhere),
+            None => Ok(None),
+        };
+    };
+    let before_the_last = query.trim_end().rsplit_once(char::is_whitespace);
+    let called = match before_the_last {
+        Some((words, _)) => {
+            let wanted = &request.wanted;
+            let is_an_area =
+                place_named(state, options, words, Beside::Town, typed_places)?.is_some();
+            of_a_place_named(
+                state,
+                options,
+                said,
+                PlaceWords { words, is_an_area },
+                focus,
+                wanted,
+                typed_places,
+            )?
+        }
+        None => Vec::new(),
+    };
+    Ok(Some(Asked {
+        request: categories::Request {
+            place: None,
+            ..request
+        },
+        focus,
+        called,
+    }))
+}
+
+fn nearby(hits: &[TextSearchHit], focus: [f64; 2]) -> impl Iterator<Item = &TextSearchHit> {
+    hits.iter().filter(move |hit| is_near_to(hit, focus))
+}
+
+fn is_near_to(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
+    hit.record
+        .point
+        .is_some_and(|point| haversine_m(lon, lat, point.lon, point.lat) <= BIAS_RADIUS_M)
+}
+
+fn is_street_or_address(hit: &TextSearchHit) -> bool {
+    let layers = [Layer::Street, Layer::Address, Layer::Interpolation];
+    layers
+        .iter()
+        .any(|layer| hit.record.layer == layer.as_str())
+}
+
+fn is_called(name: &str, words: &[String]) -> bool {
+    let spelt = search_key(name).map(|key| key.replace(' ', ""));
+    name_starts_as(name, words, false)
+        || (!words.is_empty() && spelt.is_some_and(|spelt| spelt.starts_with(&words.concat())))
+}
+
+fn may_be_typing(hit: &TextSearchHit, words: &[String]) -> bool {
+    let street = hit.record.address.street.as_deref();
+    [Some(hit.record.name.as_str()), street]
+        .into_iter()
+        .flatten()
+        .any(|name| is_called(name, words))
+}
+
+fn is_wholly_named(hits: &[TextSearchHit], typed: &str) -> bool {
+    let said = hits.iter().filter(|hit| says_name(typed, hit));
+    explained(typed, said, LastWord::MayBeBegun)
+}
+
+fn names_an_area_or_street(state: &AppState, hits: &[TextSearchHit], words: &str) -> Result<bool> {
+    let Some(key) = search_key(words) else {
+        return Ok(false);
+    };
+    let is_named = |name: &String| search_key(name).as_ref() == Some(&key);
+    for hit in hits {
+        if hit.record.layer != Layer::Poi.as_str() && is_named(&hit.record.name)
+            || hit.record.address.street.as_ref().is_some_and(is_named)
+            || area_names(state, hit)?.contains(&key)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn area_names(state: &AppState, hit: &TextSearchHit) -> Result<Arc<[String]>> {
+    if hit.record.layer == Layer::Poi.as_str() || is_street_or_address(hit) {
+        return Ok(Arc::default());
+    }
+    state.searcher.own_names(hit.record_id)
+}
+
+fn is_typed_as(state: &AppState, hit: &TextSearchHit, words: &[String]) -> Result<bool> {
+    Ok(may_be_typing(hit, words)
+        || area_names(state, hit)?
+            .iter()
+            .any(|name| is_called(name, words)))
+}
+
+fn known_from(
+    state: &AppState,
+    hit: &TextSearchHit,
+    focus: Option<[f64; 2]>,
+    said: &Said,
+) -> Result<Option<KnownFrom>> {
+    let country = said
+        .country
+        .as_deref()
+        .and_then(crate::country::CountryCode::parse);
+    state.searcher.known_from(hit, focus, country)
+}
+
+fn settlements_known_as(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+) -> Result<Vec<(TextSearchHit, KnownFrom)>> {
+    let limit = effective_autocomplete_limit(options.limit);
+    let mut known = Vec::new();
+    for hit in state.searcher.settlements_called(options, limit)? {
+        if let Some(from) = known_from(state, &hit, options.focus, said)? {
+            known.push((hit, from));
+        }
+    }
+    Ok(known)
+}
+
+fn names_told_there(state: &AppState, hit: &TextSearchHit, said: &Said) -> Result<Vec<String>> {
+    if said.languages.is_empty() {
+        return Ok(area_names(state, hit)?.to_vec());
+    }
+    let told = said.languages.iter();
+    let told = told.filter_map(|language| state.pack.language_name_as(hit.record_id, language));
+    let told = told.map(|(_, name)| name);
+    let named = std::iter::once(hit.record.name.as_str()).chain(told);
+    Ok(named.filter_map(search_key).collect())
+}
+
+fn is_begun_or_misspelt(
+    state: &AppState,
+    hit: &TextSearchHit,
+    said: &Said,
+    words: &[String],
+) -> Result<bool> {
+    let is_near = |name: &String| crate::search::name_starts_as(name, words, true);
+    let is_whole = |name: &String| autocomplete_tokens(name).concat() == words.concat();
+    Ok(area_names(state, hit)?.iter().any(is_whole)
+        || names_told_there(state, hit, said)?.iter().any(is_near))
+}
+
+fn may_mean_an_area(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    named: &[TextSearchHit],
+    request: &crate::search::Request,
+) -> Result<bool> {
+    let words = autocomplete_tokens(&options.query);
+    let is_meant = |hit: &TextSearchHit| -> Result<bool> {
+        Ok(is_begun_or_misspelt(state, hit, said, &words)?
+            && known_from(state, hit, options.focus, said)?.is_some())
+    };
+    for hit in named {
+        if is_meant(hit)? {
+            return Ok(true);
+        }
+    }
+    for hit in state.searcher.famed_settlements(options, request)? {
+        if is_meant(&hit)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_a_town_meant(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    words: &str,
+    said: &Said,
+) -> Result<bool> {
+    let asked = TextAutocompleteOptions {
+        query: words.to_owned(),
+        ..options.clone()
+    };
+    for (hit, from) in settlements_known_as(state, &asked, said)? {
+        if from != KnownFrom::Afar && is_a_town_called(state, &hit, words, said)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_a_town_called(state: &AppState, hit: &TextSearchHit, key: &str, said: &Said) -> Result<bool> {
+    if !state.searcher.is_at_least_a("town", hit)? {
+        return Ok(false);
+    }
+    let told = names_told_there(state, hit, said)?;
+    Ok(told.iter().any(|name| name == key))
+}
+
+fn is_branded(hit: &TextSearchHit, words: &[String]) -> bool {
+    hit.record
+        .brand
+        .as_ref()
+        .is_some_and(|brand| is_called(&brand.name, words) || is_called(&hit.record.name, words))
+}
+
+fn is_signed_as(hit: &TextSearchHit, query: &str) -> bool {
+    let signed = |text: &str| {
+        let bare = |c: &char| !c.is_whitespace();
+        text.contains(AND_SIGNS).then(|| {
+            text.chars()
+                .filter(bare)
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+    };
+    signed(query)
+        .is_some_and(|query| names_of(hit).any(|name| signed(name).as_ref() == Some(&query)))
+}
+
+fn is_wholly_called(hit: &TextSearchHit, words: &[String]) -> bool {
+    names_of(hit).any(|name| autocomplete_tokens(name).concat() == words.concat())
+}
+
+fn names_of(hit: &TextSearchHit) -> impl Iterator<Item = &str> {
+    let brand = hit.record.brand.as_ref().map(|brand| brand.name.as_str());
+    [Some(hit.record.name.as_str()), brand]
+        .into_iter()
+        .flatten()
+}
+
+fn words_and_pairs(name: &str) -> Vec<String> {
+    let mut words = autocomplete_tokens(name);
+    let pairs = words.windows(2).map(<[String]>::concat);
+    let pairs = pairs.collect::<Vec<_>>();
+    words.extend(pairs);
+    words
+}
+
+struct Typed {
+    words: Vec<String>,
+    is_unfinished: bool,
+}
+
+impl Typed {
+    fn of(query: &str) -> Self {
+        Self {
+            words: autocomplete_tokens(query),
+            is_unfinished: !query.ends_with(char::is_whitespace),
+        }
+    }
+
+    fn begins(&self, at: usize, own: &[String]) -> bool {
+        let word = &self.words[at];
+        let is_last = self.is_unfinished && at + 1 == self.words.len();
+        own.iter()
+            .any(|own| own == word || (is_last && own.starts_with(word.as_str())))
+    }
+
+    fn is_in_name(&self, at: usize, hit: &TextSearchHit) -> bool {
+        names_of(hit).any(|name| {
+            crate::search::name_nearly_has(name, &self.words[at])
+                || self.begins(at, &words_and_pairs(name))
+        })
+    }
+
+    fn are_all_said(&self, hit: &TextSearchHit) -> bool {
+        self.words.len() > 1
+            && (0..self.words.len()).all(|at| self.is_in_name(at, hit) || self.is_around(at, hit))
+    }
+
+    fn is_a_road_as(&self, hit: &TextSearchHit) -> bool {
+        is_street_or_address(hit) && self.names_the_road_of(hit)
+    }
+
+    fn names_the_road_of(&self, hit: &TextSearchHit) -> bool {
+        let road = hit.record.address.street.as_deref();
+        let road = road.unwrap_or(&hit.record.name);
+        let own = words_and_pairs(road);
+        let is_of_the_road = |at: &usize| {
+            self.begins(*at, &own) || crate::search::name_nearly_has(road, &self.words[*at])
+        };
+        let typed = (0..self.words.len()).filter(is_of_the_road).count();
+        typed >= autocomplete_tokens(road).len() && self.are_all_said(hit)
+    }
+
+    fn unsaid_to_the_letter(&self, hit: &TextSearchHit) -> usize {
+        let own = names_of(hit).flat_map(words_and_pairs).collect::<Vec<_>>();
+        let is_said = |at: &usize| self.begins(*at, &own) || self.is_around(*at, hit);
+        (0..self.words.len()).filter(|at| !is_said(at)).count()
+    }
+
+    fn least_unsaid<'h>(&self, hits: impl IntoIterator<Item = &'h TextSearchHit>) -> usize {
+        let unsaid = hits.into_iter().map(|hit| self.unsaid_to_the_letter(hit));
+        unsaid.min().unwrap_or(usize::MAX)
+    }
+
+    fn are_all_in_name(&self, hit: &TextSearchHit) -> bool {
+        !self.words.is_empty()
+            && names_of(hit).any(|name| {
+                let own = words_and_pairs(name);
+                (0..self.words.len()).all(|at| self.begins(at, &own))
+            })
+    }
+
+    fn is_around(&self, at: usize, hit: &TextSearchHit) -> bool {
+        let label = hit.record.label.strip_prefix(hit.record.name.as_str());
+        let street = hit.record.address.street.as_deref();
+        [label, street]
+            .into_iter()
+            .flatten()
+            .any(|around| self.begins(at, &autocomplete_tokens(around)))
+    }
+
+    fn is_the_name_of(
+        &self,
+        hit: &TextSearchHit,
+        said: &Said,
+        is_near: bool,
+        kind_words: &[String],
+    ) -> bool {
+        if hit.record.layer != Layer::Poi.as_str() {
+            return false;
+        }
+        let is_whole = autocomplete_tokens(&hit.record.name).len() <= self.words.len();
+        let all = 0..self.words.len();
+        if is_near && is_whole && all.clone().all(|at| self.is_in_name(at, hit)) {
+            return true;
+        }
+        let (place, mut own) = all.partition::<Vec<_>, _>(|&at| self.is_around(at, hit));
+        own.retain(|&at| self.is_in_name(at, hit) || !kind_words.contains(&self.words[at]));
+        let own_words = own.iter().map(|&at| self.words[at].as_str());
+        let own_words = own_words.collect::<Vec<_>>().join(" ");
+        if !long_enough_for_a_kind(&own_words)
+            || !own.iter().all(|&at| self.is_in_name(at, hit))
+            || categories::wanted(&own_words, said).is_some()
+        {
+            return false;
+        }
+        let is_whole = is_whole || hit.record.brand.is_some();
+        let names_it_beside_a_kind = || {
+            categories::splits(&own_words).iter().any(|split| {
+                categories::wanted(&split.what, said).is_some_and(|wanted| wanted.here)
+                    && categories::wanted(&split.place, said).is_none()
+                    && !asks::read(&split.place).is_sure()
+            })
+        };
+        !asks::read(&own_words).is_sure()
+            || (is_whole && (is_near || !place.is_empty()))
+            || names_it_beside_a_kind()
+    }
+}
+
+fn of_a_name(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    words: &str,
+    focus: [f64; 2],
+    request: &crate::search::Request,
+) -> Result<Vec<TextSearchHit>> {
+    let asked = TextAutocompleteOptions {
+        query: words.to_owned(),
+        focus: Some(focus),
+        ..options.clone()
+    };
+    let typed = state
+        .searcher
+        .typed_places_within(&asked.query, &asked.countries, request)?;
+    let tokens = autocomplete_tokens(words);
+    let mut hits = pois_as_typed(state, &asked, &typed)?;
+    hits.retain(|hit| {
+        is_just_called(hit, words) || (hit.record.brand.is_some() && is_wholly_called(hit, &tokens))
+    });
+    Ok(nearby(&hits, focus).cloned().collect())
+}
+
+fn just_called(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    words: &str,
+    kinds: &[Kind],
+    focus: [f64; 2],
+    request: &crate::search::Request,
+) -> Result<Vec<TextSearchHit>> {
+    let Some(name) = categories::without_joining_words(words) else {
+        return Ok(Vec::new());
+    };
+    let called = |around| -> Result<Vec<TextSearchHit>> {
+        let limit = crate::search::MAX_AUTOCOMPLETE_LIMIT;
+        let (countries, bbox) = (&options.countries, options.bbox);
+        let places = &state.places;
+        let asked = OfKinds {
+            kinds,
+            name: &name,
+            around,
+            limit,
+        };
+        let mut hits = places.of_kinds(asked, countries, bbox, request)?;
+        hits.retain(|hit| is_just_called(hit, words));
+        Ok(hits)
+    };
+    let near = called(Some((focus, BIAS_RADIUS_M)))?;
+    if near.is_empty() && categories::is_in_no_phrase(words) {
+        return called(None);
+    }
+    Ok(near)
+}
+
+fn looked_around(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    request: &categories::Request,
+    focus: [f64; 2],
+    typed_places: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
+    let Some(words) = &request.place else {
+        return Ok(Vec::new());
+    };
+    if area_named(state, options, request, Beside::Town, typed_places)?.is_some() {
+        return Ok(Vec::new());
+    }
+    let asked = TextAutocompleteOptions {
+        query: words.clone(),
+        focus: Some(focus),
+        ..options.clone()
+    };
+    let typed = state.searcher.typed_places_within(
+        &asked.query,
+        &asked.countries,
+        typed_places.request(),
+    )?;
+    let mut hits = pois_as_typed(state, &asked, &typed)?;
+    hits.retain(|hit| is_near_to(hit, focus) && is_just_called(hit, words));
+    Ok(hits)
+}
+
+fn of_a_known_name(state: &AppState, hits: Vec<TextSearchHit>) -> Result<Vec<TextSearchHit>> {
+    let mut known = Vec::new();
+    for hit in hits {
+        let prominence = state.pack.records().prominence(hit.record_id)?;
+        if hit.record.brand.is_some() || prominence.is_some_and(|prominence| prominence.linked) {
+            known.push(hit);
+        }
+    }
+    Ok(known)
+}
+
+fn named_beside_its_kind(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    listed: &[categories::Request],
+    typed_places: &TypedPlaces<'_>,
+) -> Result<Option<Asked>> {
+    let Some(focus) = options.focus.filter(|_| !said.here) else {
+        return Ok(None);
+    };
+    let mut named = listed
+        .iter()
+        .filter_map(|request| Some((request.place.as_deref()?, request)))
+        .collect::<Vec<_>>();
+    named.sort_by_key(|(place, _)| std::cmp::Reverse(place.split(' ').count()));
+    for (place, request) in named {
+        let is_a_kind = !categories::is_in_no_phrase(place)
+            && (!place.contains(' ') || categories::wanted(place, said).is_some());
+        let kinds = request.wanted.steps.concat();
+        let mut called = just_called(state, options, place, &kinds, focus, typed_places.request())?;
+        if is_a_kind {
+            called = of_a_known_name(state, called)?;
+        }
+        if called.is_empty() {
+            continue;
+        }
+        let area = area_named(state, options, request, Beside::Town, typed_places)?;
+        if let Some(area) = area {
+            called = nearby(&called, area).cloned().collect();
+        }
+        if !called.is_empty() {
+            let focus = area.unwrap_or(focus);
+            let mut branches = of_a_name(state, options, place, focus, typed_places.request())?;
+            branches.retain(|hit| hit.record.brand.is_some());
+            called.extend(branches);
+            return Ok(Some(Asked {
+                request: request.clone(),
+                focus,
+                called,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+struct PlaceWords<'a> {
+    words: &'a str,
+    is_an_area: bool,
+}
+
+fn of_a_place_named(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    PlaceWords { words, is_an_area }: PlaceWords<'_>,
+    focus: [f64; 2],
+    wanted: &Wanted,
+    typed_places: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
+    let asked = TextAutocompleteOptions {
+        query: words.to_owned(),
+        ..options.clone()
+    };
+    let typed = state.searcher.typed_places_within(
+        &asked.query,
+        &asked.countries,
+        typed_places.request(),
+    )?;
+    let hits = pois_as_typed(state, &asked, &typed)?;
+    let tokens = autocomplete_tokens(words);
+    let kinds = wanted.steps.iter().flatten().copied().collect::<Vec<_>>();
+    let food = categories::presets_for_word("food");
+    let eats = kinds
+        .iter()
+        .any(|kind| kind.is_cuisine() || food.contains(&kind.category));
+    let is_of_the_kind = |hit: &TextSearchHit| crate::search::is_of_kinds(hit, &kinds);
+    let sells = |hit: &TextSearchHit| {
+        let category = hit.record.category.as_deref().unwrap_or_default();
+        is_of_the_kind(hit) || (eats && categories::holds(&food, category))
+    };
+    let long_enough = long_enough_for_a_kind(words);
+    let may_be_a_name = long_enough && !is_an_area && categories::wanted(words, said).is_none();
+    let is_a_word_apart = tokens.len() > 1 || categories::is_in_no_phrase(words);
+    let is_unsure = !asks::read(words).is_sure();
+    let has_words = |hit: &TextSearchHit| {
+        let name = &hit.record.name;
+        crate::search::name_has(name, words)
+            || (is_unsure && crate::search::name_nearly_has(name, words))
+    };
+    let known_here = || -> Result<bool> {
+        let known = Some(OfPois::Linked);
+        let at = state
+            .places
+            .place_point(words, Some(focus), known, typed_places)?;
+        Ok(at.near.is_some())
+    };
+    let mut is_a_landmark = None;
+    let mut called = Vec::new();
+    for hit in nearby(&hits, focus) {
+        let mut is_so_named = may_be_a_name && is_wholly_called(hit, &tokens);
+        let brand = hit.record.brand.as_ref();
+        let is_a_branch = brand.is_some_and(|brand| is_called(&brand.name, &tokens));
+        if is_so_named && !is_a_branch && !sells(hit) {
+            is_so_named = is_a_word_apart
+                && !match is_a_landmark {
+                    Some(told) => told,
+                    None => *is_a_landmark.insert(known_here()?),
+                };
+        }
+        let is_one_so_named = may_be_a_name && has_words(hit) && is_of_the_kind(hit);
+        let is_called = if long_enough {
+            is_branded(hit, &tokens)
+        } else {
+            is_wholly_called(hit, &tokens)
+        };
+        if is_so_named || is_one_so_named || (is_called && sells(hit)) {
+            called.push(hit.clone());
+        }
+    }
+    Ok(called)
+}
+
+fn as_meant(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &mut Said,
+    request: &crate::search::Request,
+) -> Result<Option<String>> {
+    let signed = with_the_sign(state, options, said, request)?;
+    let is_signed = signed.is_some();
+    let options = TextAutocompleteOptions {
+        query: signed.unwrap_or_else(|| options.query.clone()),
+        ..options.clone()
+    };
+    let left = read_past(state, &options, said, request)?;
+    Ok(left
+        .map(|words| as_typed(&options.query, words))
+        .or_else(|| is_signed.then_some(options.query)))
+}
+
+fn as_typed(query: &str, words: String) -> String {
+    let typed = query.split_whitespace().collect::<Vec<_>>();
+    let is_left = |run: &String| search_key(run).as_ref() == Some(&words);
+    let mut runs = (1..=typed.len()).rev().flat_map(|size| typed.windows(size));
+    let run = runs.find_map(|run| Some(run.join(" ")).filter(is_left));
+    run.unwrap_or(words)
+}
+
+const AND_SIGNS: [char; 3] = ['&', '+', '＆'];
+
+fn with_the_sign(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &Said,
+    request: &crate::search::Request,
+) -> Result<Option<String>> {
+    let query = options.query.as_str();
+    let mut words = query.split_whitespace().collect::<Vec<_>>();
+    let ands = (1..words.len()).filter(|&at| categories::is_and(words[at], said));
+    let ands = ands.collect::<Vec<_>>();
+    if ands.is_empty() || categories::wanted(&search_key(query).unwrap_or_default(), said).is_some()
+    {
+        return Ok(None);
+    }
+    let mut signed = false;
+    for at in ands {
+        let sides = [Some(words[at - 1]), words.get(at + 1).copied()];
+        let beside = sides.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let mut without = words.clone();
+        without.remove(at);
+        let being_typed = at + 2 == words.len() && !query.ends_with(char::is_whitespace);
+        let [before, after] = sides.map(|side| autocomplete_tokens(side.unwrap_or_default()));
+        let is_signed = |name: &str| {
+            let parts = name.split(AND_SIGNS).map(autocomplete_tokens);
+            let parts = parts.collect::<Vec<_>>();
+            parts.windows(2).any(|parts| {
+                let ends = (0..parts[0].len()).any(|at| parts[0][at..].concat() == before.concat());
+                let opens = (0..=parts[1].len()).any(|to| {
+                    let words = parts[1][..to].concat();
+                    words == after.concat() || (being_typed && words.starts_with(&after.concat()))
+                });
+                ends && opens
+            })
+        };
+        if before.is_empty() {
+            continue;
+        }
+        for query in [beside, without.join(" ")] {
+            let asked = TextAutocompleteOptions {
+                query,
+                ..options.clone()
+            };
+            let typed =
+                state
+                    .searcher
+                    .typed_places_within(&asked.query, &asked.countries, request)?;
+            let named = pois_as_typed(state, &asked, &typed)?;
+            if named.iter().any(|hit| {
+                let brand = hit.record.brand.as_ref();
+                is_signed(&hit.record.name) || brand.is_some_and(|brand| is_signed(&brand.name))
+            }) {
+                if !names_an_area_with(
+                    state,
+                    options,
+                    &words[at - 1..=(at + 1).min(words.len() - 1)],
+                    request,
+                )? {
+                    words[at] = "&";
+                    signed = true;
+                }
+                break;
+            }
+        }
+    }
+    let open = if query.ends_with(char::is_whitespace) {
+        " "
+    } else {
+        ""
+    };
+    Ok(signed.then(|| words.join(" ") + open))
+}
+
+fn names_an_area_with(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    words: &[&str],
+    request: &crate::search::Request,
+) -> Result<bool> {
+    let asked = TextAutocompleteOptions {
+        query: words.join(" "),
+        ..options.clone()
+    };
+    let typed = state
+        .searcher
+        .typed_places_within(&asked.query, &asked.countries, request)?;
+    let tokens = autocomplete_tokens(&asked.query);
+    for hit in state.searcher.autocomplete_candidates(&asked, &typed)? {
+        let mut names = area_names(state, &hit)?.to_vec().into_iter();
+        if names.any(|name| {
+            crate::search::name_starts_as(&name, &tokens, false)
+                || crate::search::name_has(&name, &asked.query)
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_past(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    said: &mut Said,
+    request: &crate::search::Request,
+) -> Result<Option<String>> {
+    let mut readings = categories::plainer(&options.query, said);
+    if readings.iter().any(|reading| reading.half_typed)
+        && !categories::becoming(&options.query, said, &Weights::default(), 1).is_empty()
+    {
+        readings.retain(|reading| !reading.half_typed);
+    }
+    if readings.is_empty()
+        || categories::wanted(&search_key(&options.query).unwrap_or_default(), said).is_some()
+        || state.searcher.place_only(options, true, request)?.is_some()
+        || !state.searcher.postcode_reading(options)?.is_empty()
+        || !state.searcher.place_in_area(options, request)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let read = |query: &str| -> Result<(Vec<TextSearchHit>, TypedPlaces<'_>)> {
+        let options = TextAutocompleteOptions {
+            query: query.to_owned(),
+            ..options.clone()
+        };
+        let typed =
+            state
+                .searcher
+                .typed_places_within(&options.query, &options.countries, request)?;
+        let hits = named_as_typed(state, &options, &typed)?;
+        Ok((hits, typed))
+    };
+    let (named, typed) = read(&options.query)?;
+    let addressed = named
+        .first()
+        .is_some_and(|hit| hit.features.number == Some(true));
+    let tokens = autocomplete_tokens(&options.query);
+    let being_typed = options
+        .focus
+        .is_some_and(|focus| nearby(&named, focus).any(|hit| may_be_typing(hit, &tokens)));
+    if addressed || being_typed || is_named(&named, &options.query) {
+        return Ok(None);
+    }
+    let asked = categories::of_request(&options.query, &|words| categories::wanted(words, said));
+    if let Some(asked) = asked.filter(|asked| asked.place_is_a_town)
+        && area_named(state, options, &asked, Beside::Town, &typed)?.is_some()
+    {
+        return Ok(None);
+    }
+    readings.retain(|reading| {
+        let asks = || categories::wanted(&reading.words, said).is_some();
+        if reading.half_typed && !long_enough_for_a_kind(&reading.words) {
+            return asks();
+        }
+        named.is_empty() || (!reading.may_be_named && (!reading.half_typed || asks()))
+    });
+    let mut searched = BTreeMap::<&str, Vec<TextSearchHit>>::new();
+    for reading in &readings {
+        let words = autocomplete_tokens(&reading.words);
+        let is_name = |hit: &TextSearchHit| {
+            if long_enough_for_a_kind(&reading.words) {
+                is_called(&hit.record.name, &words) || is_branded(hit, &words)
+            } else {
+                is_wholly_called(hit, &words)
+            }
+        };
+        let kind = categories::wanted(&reading.words, said).filter(|wanted| {
+            !reading.about || !asks::read(&options.query).is_surely_not(&wanted.steps)
+        });
+        let asks = kind.is_some()
+            || match options.focus {
+                Some(focus) => {
+                    let hits = match searched.entry(&reading.words) {
+                        Entry::Occupied(known) => known.into_mut(),
+                        Entry::Vacant(new) => new.insert(read(&reading.words)?.0),
+                    };
+                    nearby(hits, focus).any(is_name)
+                }
+                None => false,
+            };
+        if asks {
+            said.here = reading.here;
+            return Ok(Some(reading.words.clone()));
+        }
+    }
+    for reading in readings.iter().filter(|reading| !reading.half_typed) {
+        if reading.joined || !long_enough_for_a_kind(&reading.words) {
+            continue;
+        }
+        let mut hits = match searched.remove(reading.words.as_str()) {
+            Some(hits) => hits,
+            None => read(&reading.words)?.0,
+        };
+        hits.retain(|hit| hit.record.layer == Layer::Poi.as_str());
+        let is_unsure = !asks::read(&reading.words).is_sure();
+        let is_nearly_named = |focus| {
+            let nearly = |hit: &TextSearchHit| {
+                crate::search::name_nearly_has(&hit.record.name, &reading.words)
+            };
+            nearby(&hits, focus).any(nearly)
+        };
+        if (is_unsure
+            && (hits.iter().any(|hit| is_whole_name(hit, &reading.words))
+                || (reading.here && options.focus.is_some_and(is_nearly_named))))
+            || is_known_as(state, options.focus, &hits, &reading.words)?
+        {
+            said.here = reading.here;
+            return Ok(Some(reading.words.clone()));
+        }
+    }
+    let clearest = |words: &str| {
+        let read = asks::read(words);
+        read.best_first().next().map_or(0.0, |(_, share)| share)
+    };
+    let says_what = |reading: &&categories::Plainer| {
+        let clearer = || clearest(&reading.words) > clearest(&options.query);
+        !reading.joined
+            && !reading.about
+            && long_enough_for_a_kind(&reading.words)
+            && (!reading.half_typed || clearer())
+    };
+    if let Some(last) = readings.iter().rfind(says_what) {
+        said.here = last.here;
+        let plainest = TextAutocompleteOptions {
+            query: last.words.clone(),
+            ..options.clone()
+        };
+        let typed =
+            state
+                .searcher
+                .typed_places_within(&plainest.query, &plainest.countries, request)?;
+        if request_and_where(state, &plainest, said, &[], true, &typed)?.is_some() {
+            return Ok(Some(last.words.clone()));
+        }
+    }
+    if named.is_empty() {
+        for reading in &readings {
+            let is_name = |hit: &TextSearchHit| {
+                let is_a_brand = hit.record.brand.is_some();
+                (is_a_brand || long_enough_for_a_kind(&reading.words))
+                    && is_whole_name(hit, &reading.words)
+            };
+            if read(&reading.words)?.0.iter().any(is_name) {
+                said.here = reading.here;
+                return Ok(Some(reading.words.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ByName {
+    Whole,
+    InATown,
 }
 
 fn name_or_street(hit: &TextSearchHit) -> &str {
@@ -1521,9 +3498,9 @@ fn prefer_poi_names(
     limit: usize,
     mut hits: Vec<TextSearchHit>,
     request: &crate::search::Request,
-) -> Result<(Vec<TextSearchHit>, bool)> {
+) -> Result<(Vec<TextSearchHit>, Option<ByName>)> {
     let Some(key) = search_key(&options.query) else {
-        return Ok((hits, false));
+        return Ok((hits, None));
     };
     let first_whole = hits
         .first()
@@ -1541,11 +3518,11 @@ fn prefer_poi_names(
                 let hit = hits.remove(index);
                 hits.insert(0, hit);
             }
-            return Ok((hits, true));
+            return Ok((hits, Some(ByName::Whole)));
         }
     }
     if first_whole {
-        return Ok((hits, false));
+        return Ok((hits, None));
     }
     let number = options
         .query
@@ -1558,7 +3535,7 @@ fn prefer_poi_names(
                 && hit.record.address.street.is_some()
         })
     }) {
-        return Ok((hits, false));
+        return Ok((hits, None));
     }
     let led = hits.first().is_some_and(|hit| {
         hit.record.layer != Layer::Poi.as_str() && leads_typed(hit, &options.query)
@@ -1571,7 +3548,7 @@ fn prefer_poi_names(
     let mut qualified = state.places.qualified_pois(options, names, request)?;
     if qualified.is_empty() || led && !qualified.iter().any(|hit| leads_typed(hit, &options.query))
     {
-        return Ok((hits, false));
+        return Ok((hits, None));
     }
     hits.retain(|hit| {
         !qualified
@@ -1580,19 +3557,31 @@ fn prefer_poi_names(
     });
     qualified.extend(hits);
     qualified.truncate(limit);
-    Ok((qualified, true))
+    Ok((qualified, Some(ByName::InATown)))
 }
 
-fn pois_of_categories(
+fn is_near(
     state: &AppState,
-    categories: &[&str],
+    options: &TextAutocompleteOptions,
+    steps: &[Vec<Kind>],
+    focus: [f64; 2],
+    request: &crate::search::Request,
+) -> Result<bool> {
+    let nearby = Some((focus, BIAS_RADIUS_M));
+    let (countries, bbox) = (&options.countries, options.bbox);
+    Ok(!pois_of_kinds(state, &steps.concat(), nearby, 1, countries, bbox, request)?.is_empty())
+}
+
+fn pois_of_kinds(
+    state: &AppState,
+    kinds: &[Kind],
     focus: Option<([f64; 2], f64)>,
     limit: usize,
     countries: &[String],
     bbox: Option<BoundingBox>,
     request: &crate::search::Request,
 ) -> Result<Vec<TextSearchHit>> {
-    let count = state.places.category_count(categories)?;
+    let count = state.places.count_of_kinds(kinds)?;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -1603,7 +3592,7 @@ fn pois_of_categories(
             limit,
             count,
             |lon, lat| bbox.is_none_or(|bbox| bbox.contains(lon, lat)),
-            |category| categories::holds(categories, category),
+            kinds,
         )?,
         _ => None,
     };
@@ -1617,31 +3606,118 @@ fn pois_of_categories(
                 ))
             })
             .collect(),
-        None => state
-            .places
-            .of_categories(categories, focus, limit, countries, bbox, request),
+        None => state.places.of_kinds(
+            OfKinds {
+                kinds,
+                name: "",
+                around: focus,
+                limit,
+            },
+            countries,
+            bbox,
+            request,
+        ),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Town,
+    TownOrKnown,
+    Anywhere,
+}
+
+fn area_named(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    request: &categories::Request,
+    beside: Beside,
+    typed: &TypedPlaces<'_>,
+) -> Result<Option<[f64; 2]>> {
+    let places = request.places();
+    for words in &places {
+        if let Some(town) = place_named(state, options, words, Beside::Town, typed)? {
+            return Ok(Some(town));
+        }
+    }
+    if matches!(beside, Beside::Town) {
+        return Ok(None);
+    }
+    for words in &places {
+        let towns = state
+            .searcher
+            .place_point(words, options.focus, None, typed)?;
+        if towns.called_so.is_some() {
+            return Ok(towns.called_so);
+        }
+    }
+    if let Some(words) = places.last()
+        && let Some(known) = place_named(state, options, words, beside, typed)?
+    {
+        return Ok(Some(known));
+    }
+    for words in &places {
+        if let Some(street) = street_named(state, options, words, typed.request())? {
+            return Ok(Some(street));
+        }
+    }
+    Ok(None)
+}
+
+fn street_named(
+    state: &AppState,
+    options: &TextAutocompleteOptions,
+    words: &str,
+    request: &crate::search::Request,
+) -> Result<Option<[f64; 2]>> {
+    let Some(focus) = options.focus.filter(|_| long_enough_for_a_kind(words)) else {
+        return Ok(None);
+    };
+    let asked = TextAutocompleteOptions {
+        query: words.to_owned(),
+        ..options.clone()
+    };
+    let typed = state
+        .searcher
+        .typed_places_within(&asked.query, &asked.countries, request)?;
+    let tokens = autocomplete_tokens(words);
+    let hits = state.searcher.autocomplete_candidates(&asked, &typed)?;
+    let on_it = nearby(&hits, focus)
+        .filter(|hit| {
+            let street = hit.record.address.street.as_deref();
+            street.is_some_and(|street| autocomplete_tokens(street).starts_with(&tokens))
+        })
+        .filter_map(|hit| hit.record.point)
+        .map(|point| [point.lon, point.lat]);
+    let away = |at: &[f64; 2]| haversine_m(focus[0], focus[1], at[0], at[1]);
+    Ok(on_it.min_by(|one, other| away(one).total_cmp(&away(other))))
 }
 
 fn place_named(
     state: &AppState,
     options: &TextAutocompleteOptions,
     words: &str,
-    towns_only: bool,
+    beside: Beside,
     typed: &TypedPlaces<'_>,
 ) -> Result<Option<[f64; 2]>> {
     let towns = state
         .searcher
-        .place_point(words, options.focus, false, typed)?;
-    if let Some(point) = towns.near.or(towns.known_abroad) {
+        .place_point(words, options.focus, None, typed)?;
+    if towns.around {
+        return Ok(options.focus);
+    }
+    let without_a_caller = towns.called_so.filter(|_| options.focus.is_none());
+    if let Some(point) = towns.near.or(towns.known_abroad).or(without_a_caller) {
         return Ok(Some(point));
     }
-    if towns_only {
-        return Ok(None);
-    }
+    let pois = match beside {
+        Beside::Anywhere => OfPois::Any,
+        Beside::TownOrKnown if long_enough_for_a_kind(words) => OfPois::Linked,
+        Beside::TownOrKnown | Beside::Town => return Ok(None),
+    };
     let pois = state
         .places
-        .place_point(words, options.focus, true, typed)?;
+        .place_point(words, options.focus, Some(pois), typed)?;
     Ok(pois.near.or(towns.known).or(pois.known))
 }
 
@@ -2247,7 +4323,6 @@ fn nearest_collection(
 
 #[cfg(test)]
 pub(crate) mod router_tests {
-    use std::collections::BTreeMap;
     use std::path::Path;
 
     use axum::body::{Body, to_bytes};
@@ -3219,6 +5294,11 @@ pub(crate) mod router_tests {
         get_ok(router, &path).await["features"].take()
     }
 
+    async fn listed(router: &Router, typed: &str) -> serde_json::Value {
+        let query = serde_urlencoded::to_string([("q", typed)]).expect("query");
+        get_ok(router, &format!("/places?{query}&limit=5")).await["features"].take()
+    }
+
     #[tokio::test]
     async fn a_town_typed_in_full_leads_what_only_begins_with_its_name_in_every_script() {
         let dir = TempDir::new("autocomplete-town-in-full");
@@ -3466,6 +5546,47 @@ pub(crate) mod router_tests {
     }
 
     #[test]
+    fn a_street_typed_with_its_town_spends_no_reads_on_a_chain_called_so() {
+        let dir = TempDir::new("autocomplete-street-no-chain");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let scenes = write_scenes(&mut writer);
+        writer.finish().expect("finish");
+        let state = state_for(&pack, true);
+        let spent = |query: &str, focus| {
+            let options = TextAutocompleteOptions {
+                focus,
+                ..TextAutocompleteOptions::new(query, 5)
+            };
+            let request = state.searcher.request();
+            let typed = state
+                .searcher
+                .typed_places(query, &[], &request)
+                .expect("typed places");
+            let named = named_as_typed(&state, &options, &typed).expect("named");
+            let before = request.read();
+            let (beside_a_town, beside_the_unknown) =
+                of_a_brand_beside(&state, &options, &Said::default(), &named, &typed)
+                    .expect("chains");
+            assert!(beside_a_town.is_none(), "{query:?} from {focus:?}");
+            assert!(beside_the_unknown.is_empty(), "{query:?} from {focus:?}");
+            request.read() - before
+        };
+        for Scene {
+            street, town, at, ..
+        } in scenes
+        {
+            for focus in [None, Some(at)] {
+                for query in [format!("{street}, {town}"), format!("{town} {street}")] {
+                    assert_eq!(spent(&query, focus), 0, "{query:?} from {focus:?}");
+                }
+                let unknown = format!("Quill Bee, {town}");
+                assert!(spent(&unknown, focus) > 0, "{unknown:?} from {focus:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_search_for_places_has_a_limit_of_its_own() {
         let dir = TempDir::new("places-own-limit");
         let pack = dir.join("pack");
@@ -3499,7 +5620,8 @@ pub(crate) mod router_tests {
                     let text = options.query.clone();
                     let answered = |state: &AppState| {
                         let asked = PlacesRequest::Text(options.clone());
-                        let answer = places_answer(state, asked).expect("answer");
+                        let answer = places_answer(state, asked, &api::Languages::default())
+                            .expect("answer");
                         !answer.features.is_empty()
                     };
                     let named = alone.iter().any(|hit| {
@@ -3577,6 +5699,112 @@ pub(crate) mod router_tests {
                 first,
                 "{text:?} from {focus:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_street_around_the_corner_is_not_crowded_out_by_namesakes_a_town_away() {
+        let dir = TempDir::new("autocomplete-around-the-corner");
+        let (router, scenes) = router_of_scenes(&dir);
+        for Scene { street, at, .. } in scenes {
+            let query = serde_urlencoded::to_string([
+                ("q", street),
+                ("focus", &format!("{},{}", at[0], at[1])),
+            ])
+            .expect("query");
+            for limit in [1, 5, 20] {
+                let path = format!("/autocomplete?{query}&limit={limit}");
+                let found = send(&router, request("GET", &path)).await.json();
+                let first = &found["features"][0]["properties"];
+                assert_eq!(first["name"], street, "at {limit}");
+                assert_eq!(first["layer"], "street", "{street:?} at {limit}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_called_as_typed_leads_a_nearer_place_that_only_holds_the_word() {
+        use crate::record::{PlaceLayer, Record, RoadClass, StreetRecord};
+
+        #[derive(Debug, Clone, Copy)]
+        enum Beside {
+            Area(PlaceLayer),
+            Street,
+            Shop,
+            OnlyBegun,
+        }
+        let named = [
+            ("Kreuzberg", "Liebling Kreuzberg Zeiten"),
+            ("Muette", "Maison de retraite Muette"),
+            ("Miranda", "Centro Cultural Miranda"),
+            ("Арбат", "Кофейня Арбат"),
+            ("Καλλιθέα", "Φαρμακείο Καλλιθέα"),
+            ("Đống Đa", "Nhà thuốc Đống Đa"),
+        ];
+        for beside in [
+            Beside::Area(PlaceLayer::Neighbourhood),
+            Beside::Area(PlaceLayer::Locality),
+            Beside::Street,
+            Beside::Shop,
+            Beside::OnlyBegun,
+        ] {
+            let dir = TempDir::new("autocomplete-called-as-typed-before-nearer-holder");
+            let pack = dir.join("pack");
+            let mut writer = PackFixture::create(&pack).expect("writer");
+            let mut ids = 1..;
+            for (east, (name, holder)) in named.into_iter().enumerate() {
+                let at = [east as f64 * 10.0, 20.0];
+                let off = [at[0] + 0.1, at[1]];
+                let mut id = || ids.next().expect("an id");
+                let holder = poi(id(), holder, "amenity:social_facility", at);
+                let beside = match beside {
+                    Beside::Area(layer) => Record::Place(layer, place(id(), name, "suburb", off)),
+                    Beside::Street => Record::Street(StreetRecord {
+                        other_ways: Default::default(),
+                        language_names: Vec::new(),
+                        road_class: RoadClass::Residential,
+                        alt_names: Vec::new(),
+                        locality: None,
+                        name: name.to_string(),
+                        geometry: point_geometry(off[0], off[1]),
+                        representative_point: off,
+                        source: SourceProvenance::osm(ObjectType::Way, id()),
+                    }),
+                    Beside::Shop => Record::Poi(poi(id(), name, "shop:books", off)),
+                    Beside::OnlyBegun => {
+                        Record::Poi(poi(id(), &format!("{name} 24"), "amenity:taxi", off))
+                    }
+                };
+                for record in [Record::Poi(holder), beside] {
+                    writer.add(&record, None).expect("record");
+                }
+            }
+            writer.finish().expect("finish");
+            let router = build_router(state_for(&pack, true), None, None);
+            for (east, (name, holder)) in named.into_iter().enumerate() {
+                let letters = name.chars().collect::<Vec<_>>();
+                for typed in letters.len().div_ceil(2)..=letters.len() {
+                    let whole = typed == letters.len();
+                    let typed = letters[..typed].iter().collect::<String>();
+                    let expected = match beside {
+                        Beside::Area(_) => name,
+                        Beside::Street | Beside::Shop if whole => name,
+                        Beside::OnlyBegun => holder,
+                        Beside::Street | Beside::Shop => continue,
+                    };
+                    for limit in ["1", "5", "20"] {
+                        let query = serde_urlencoded::to_string([
+                            ("q", typed.as_str()),
+                            ("focus", &format!("{},20", east as f64 * 10.0)),
+                            ("limit", limit),
+                        ])
+                        .expect("query");
+                        let found = get_ok(&router, format!("/autocomplete?{query}")).await;
+                        let first = &found["features"][0]["properties"]["name"];
+                        assert_eq!(first, expected, "{typed:?} at {limit}, {beside:?}");
+                    }
+                }
+            }
         }
     }
 
@@ -3681,20 +5909,6 @@ pub(crate) mod router_tests {
             importance,
             ..Default::default()
         }
-    }
-
-    fn street_called(id: i64, name: &str, [lon, lat]: [f64; 2]) -> crate::record::Record {
-        crate::record::Record::Street(crate::record::StreetRecord {
-            other_ways: Default::default(),
-            language_names: Vec::new(),
-            road_class: crate::record::RoadClass::Residential,
-            alt_names: Vec::new(),
-            locality: None,
-            name: name.to_string(),
-            geometry: point_geometry(lon, lat),
-            representative_point: [lon, lat],
-            source: SourceProvenance::osm(ObjectType::Way, id),
-        })
     }
 
     #[tokio::test]
@@ -3809,70 +6023,6 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
-    async fn a_street_that_begins_with_what_is_typed_keeps_a_row_among_nearer_holders() {
-        let named = [
-            ("Vorkelin Avenue", "Quimb Vorkelin", "Vorkelinmart"),
-            ("Vorkelinstraße", "Quimb Vorkelin", "Vorkelinmarkt"),
-            ("Воркелинская улица", "Аптека Воркелин", "Воркелинмаркет"),
-            ("Βορκελίνου", "Φαρμακείο Βορκελίνου", "Βορκελίνμαρτ"),
-            ("Đường Vorkelin", "Nhà thuốc Đường Vorkelin", "Đường Vor"),
-            ("फोर्केलिन मार्ग", "दवा फोर्केलिन", "फोर्केलिनमार्ट"),
-            ("فوركلين شارع", "صيدلية فوركلين", "فوركلينمارت"),
-        ];
-        let dir = TempDir::new("autocomplete-street-keeps-a-row");
-        let pack = dir.join("pack");
-        let mut writer = PackFixture::create(&pack).expect("writer");
-        let mut ids = 1..;
-        for (east, (street, holder, begins)) in named.into_iter().enumerate() {
-            let at = [east as f64 * 10.0, 20.0];
-            let mut id = || ids.next().expect("an id");
-            let mut records = vec![
-                street_called(id(), street, [at[0] + 0.15, at[1]]),
-                poi(id(), begins, "shop:chemist", at).into(),
-            ];
-            for step in 1..=25 {
-                let beside = [at[0] + f64::from(step) * 0.001, at[1]];
-                let holder = format!("{holder} {step}");
-                records.push(poi(id(), &holder, "amenity:pharmacy", beside).into());
-            }
-            for record in records {
-                writer.add(&record, None).expect("record");
-            }
-        }
-        writer.finish().expect("finish");
-        let router = build_router(state_for(&pack, true), None, None);
-        for (east, (street, ..)) in named.into_iter().enumerate() {
-            let letters = street.chars().collect::<Vec<_>>();
-            for typed in 4..=7 {
-                let typed = letters[..typed].iter().collect::<String>();
-                let ask = async |limit: usize| {
-                    let query = serde_urlencoded::to_string([
-                        ("q", typed.as_str()),
-                        ("focus", &format!("{},20", east as f64 * 10.0)),
-                        ("limit", &limit.to_string()),
-                    ])
-                    .expect("query");
-                    get_ok(&router, &format!("/autocomplete?{query}")).await["features"].take()
-                };
-                let first = ask(1).await[0]["properties"]["name"].take();
-                for limit in [3, 5, 8, 20] {
-                    let found = ask(limit).await;
-                    let rows = found.as_array().expect("features");
-                    let at = rows
-                        .iter()
-                        .position(|row| row["properties"]["name"] == street);
-                    assert!(
-                        at.is_some_and(|at| at <= 2),
-                        "{typed:?} at {limit}: {rows:?}"
-                    );
-                    assert_eq!(rows[0]["properties"]["name"], first, "{typed:?} at {limit}");
-                    assert_eq!(rows.len(), limit, "{typed:?} at {limit}");
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn the_row_kept_for_a_street_is_never_taken_from_a_town() {
         use crate::record::{PlaceLayer, Record};
 
@@ -3942,109 +6092,174 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
-    async fn the_street_around_the_corner_is_not_crowded_out_by_namesakes_a_town_away() {
-        let dir = TempDir::new("autocomplete-around-the-corner");
-        let (router, scenes) = router_of_scenes(&dir);
-        for Scene { street, at, .. } in scenes {
-            let query = serde_urlencoded::to_string([
-                ("q", street),
-                ("focus", &format!("{},{}", at[0], at[1])),
-            ])
-            .expect("query");
-            for limit in [1, 5, 20] {
-                let path = format!("/autocomplete?{query}&limit={limit}");
-                let found = send(&router, request("GET", &path)).await.json();
-                let first = &found["features"][0]["properties"];
-                assert_eq!(first["name"], street, "at {limit}");
-                assert_eq!(first["layer"], "street", "{street:?} at {limit}");
+    async fn a_place_typed_in_full_leads_a_house_whose_street_is_still_being_typed() {
+        let named = [
+            ("Vorkel", "in Street"),
+            ("Воркел", "инская улица"),
+            ("Βορκελ", "ίνου"),
+            ("فوركل", "ين"),
+            ("Vörkel", "straße"),
+        ];
+        let dir = TempDir::new("autocomplete-name-or-house");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (at, (begun, rest)) in (0_i64..).zip(named) {
+            let lon = at as f64 * 10.0;
+            let home = |id, street: &str, east| house(id, [lon + east, 20.0], address("7", street));
+            for record in [
+                home(at * 10 + 1, &format!("{begun}{rest}"), 0.001),
+                home(at * 10 + 2, &format!("{begun} Quimb"), 0.002),
+            ] {
+                writer.add(&record.into(), None).expect("house");
+            }
+            for (id, near) in [(3, 0.03), (4, 0.01), (5, 0.02)] {
+                let shop = poi(
+                    at * 10 + id,
+                    &format!("7-{begun}"),
+                    "shop:convenience",
+                    [lon + near, 20.0],
+                );
+                writer.add(&shop.into(), None).expect("shop");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (at, (begun, rest)) in named.into_iter().enumerate() {
+            let ask = async |typed: &str| {
+                let focus = format!("{},20", at as f64 * 10.0);
+                let query = serde_urlencoded::to_string([("q", typed), ("focus", &focus)]);
+                let uri = format!("/autocomplete?{}", query.expect("query"));
+                get_ok(&router, &uri).await["features"].take()
+            };
+            for typed in [format!("7-{begun}"), format!("7 {begun}").to_lowercase()] {
+                let found = ask(&typed).await;
+                let layers = (found.as_array().expect("features").iter())
+                    .map(|row| row["properties"]["layer"].as_str().expect("layer"))
+                    .collect::<Vec<_>>();
+                assert_eq!(layers[..3], ["poi"; 3], "{typed}: {found}");
+            }
+            for typed in [format!("7 {begun}{rest}"), format!("7 {begun} Quimb")] {
+                let found = ask(&typed).await;
+                assert_eq!(
+                    found[0]["properties"]["layer"], "address",
+                    "{typed}: {found}"
+                );
             }
         }
     }
 
     #[tokio::test]
-    async fn what_is_called_as_typed_leads_a_nearer_place_that_only_holds_the_word() {
-        use crate::record::{PlaceLayer, Record, RoadClass, StreetRecord};
-
-        #[derive(Debug, Clone, Copy)]
-        enum Beside {
-            Area(PlaceLayer),
-            Street,
-            Shop,
-            OnlyBegun,
-        }
+    async fn a_street_that_begins_with_what_is_typed_keeps_a_row_among_nearer_holders() {
         let named = [
-            ("Kreuzberg", "Liebling Kreuzberg Zeiten"),
-            ("Muette", "Maison de retraite Muette"),
-            ("Miranda", "Centro Cultural Miranda"),
-            ("Арбат", "Кофейня Арбат"),
-            ("Καλλιθέα", "Φαρμακείο Καλλιθέα"),
-            ("Đống Đa", "Nhà thuốc Đống Đa"),
+            ("Vorkelin Avenue", "Quimb Vorkelin", "Vorkelinmart"),
+            ("Vorkelinstraße", "Quimb Vorkelin", "Vorkelinmarkt"),
+            ("Воркелинская улица", "Аптека Воркелин", "Воркелинмаркет"),
+            ("Βορκελίνου", "Φαρμακείο Βορκελίνου", "Βορκελίνμαρτ"),
+            ("Đường Vorkelin", "Nhà thuốc Đường Vorkelin", "Đường Vor"),
+            ("फोर्केलिन मार्ग", "दवा फोर्केलिन", "फोर्केलिनमार्ट"),
+            ("فوركلين شارع", "صيدلية فوركلين", "فوركلينمارت"),
         ];
-        for beside in [
-            Beside::Area(PlaceLayer::Neighbourhood),
-            Beside::Area(PlaceLayer::Locality),
-            Beside::Street,
-            Beside::Shop,
-            Beside::OnlyBegun,
-        ] {
-            let dir = TempDir::new("autocomplete-called-as-typed-before-nearer-holder");
-            let pack = dir.join("pack");
-            let mut writer = PackFixture::create(&pack).expect("writer");
-            let mut ids = 1..;
-            for (east, (name, holder)) in named.into_iter().enumerate() {
-                let at = [east as f64 * 10.0, 20.0];
-                let off = [at[0] + 0.1, at[1]];
-                let mut id = || ids.next().expect("an id");
-                let holder = poi(id(), holder, "amenity:social_facility", at);
-                let beside = match beside {
-                    Beside::Area(layer) => Record::Place(layer, place(id(), name, "suburb", off)),
-                    Beside::Street => Record::Street(StreetRecord {
-                        other_ways: Default::default(),
-                        language_names: Vec::new(),
-                        road_class: RoadClass::Residential,
-                        alt_names: Vec::new(),
-                        locality: None,
-                        name: name.to_string(),
-                        geometry: point_geometry(off[0], off[1]),
-                        representative_point: off,
-                        source: SourceProvenance::osm(ObjectType::Way, id()),
-                    }),
-                    Beside::Shop => Record::Poi(poi(id(), name, "shop:books", off)),
-                    Beside::OnlyBegun => {
-                        Record::Poi(poi(id(), &format!("{name} 24"), "amenity:taxi", off))
-                    }
-                };
-                for record in [Record::Poi(holder), beside] {
-                    writer.add(&record, None).expect("record");
-                }
+        let dir = TempDir::new("autocomplete-street-keeps-a-row");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        for (east, (street, holder, begins)) in named.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0];
+            let mut id = || ids.next().expect("an id");
+            let mut records = vec![
+                street_called(id(), street, [at[0] + 0.15, at[1]]),
+                poi(id(), begins, "shop:chemist", at).into(),
+            ];
+            for step in 1..=25 {
+                let beside = [at[0] + f64::from(step) * 0.001, at[1]];
+                let holder = format!("{holder} {step}");
+                records.push(poi(id(), &holder, "amenity:pharmacy", beside).into());
             }
-            writer.finish().expect("finish");
-            let router = build_router(state_for(&pack, true), None, None);
-            for (east, (name, holder)) in named.into_iter().enumerate() {
-                let letters = name.chars().collect::<Vec<_>>();
-                for typed in letters.len().div_ceil(2)..=letters.len() {
-                    let whole = typed == letters.len();
-                    let typed = letters[..typed].iter().collect::<String>();
-                    let expected = match beside {
-                        Beside::Area(_) => name,
-                        Beside::Street | Beside::Shop if whole => name,
-                        Beside::OnlyBegun => holder,
-                        Beside::Street | Beside::Shop => continue,
-                    };
-                    for limit in ["1", "5", "20"] {
-                        let query = serde_urlencoded::to_string([
-                            ("q", typed.as_str()),
-                            ("focus", &format!("{},20", east as f64 * 10.0)),
-                            ("limit", limit),
-                        ])
-                        .expect("query");
-                        let found = get_ok(&router, format!("/autocomplete?{query}")).await;
-                        let first = &found["features"][0]["properties"]["name"];
-                        assert_eq!(first, expected, "{typed:?} at {limit}, {beside:?}");
-                    }
+            for record in records {
+                writer.add(&record, None).expect("record");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (east, (street, ..)) in named.into_iter().enumerate() {
+            let letters = street.chars().collect::<Vec<_>>();
+            for typed in 4..=7 {
+                let typed = letters[..typed].iter().collect::<String>();
+                let ask = async |limit: usize| {
+                    let query = serde_urlencoded::to_string([
+                        ("q", typed.as_str()),
+                        ("focus", &format!("{},20", east as f64 * 10.0)),
+                        ("limit", &limit.to_string()),
+                    ])
+                    .expect("query");
+                    get_ok(&router, &format!("/autocomplete?{query}")).await["features"].take()
+                };
+                let first = ask(1).await[0]["properties"]["name"].take();
+                for limit in [3, 5, 8, 20] {
+                    let found = ask(limit).await;
+                    let rows = found.as_array().expect("features");
+                    let at = rows
+                        .iter()
+                        .position(|row| row["properties"]["name"] == street);
+                    assert!(
+                        at.is_some_and(|at| at <= 2),
+                        "{typed:?} at {limit}: {rows:?}"
+                    );
+                    assert_eq!(rows[0]["properties"]["name"], first, "{typed:?} at {limit}");
+                    assert_eq!(rows.len(), limit, "{typed:?} at {limit}");
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_street_called_by_the_word_for_a_kind_is_listed_after_places_whose_names_begin_so() {
+        const EVERY: usize = 211;
+        let words = categories::strong_words_starting("")
+            .filter(|word| (4..=12).contains(&word.chars().count()))
+            .step_by(EVERY)
+            .flat_map(|word| [word.to_string(), format!("Vosmaer {word}")])
+            .collect::<Vec<_>>();
+        let dir = TempDir::new("autocomplete-street-called-by-a-kind");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let spot = |at: usize| [(at % 12) as f64 * 10.0, (at / 12) as f64 * 5.0];
+        for (at, word) in words.iter().enumerate() {
+            let [lon, lat] = spot(at);
+            let mut id = || ids.next().expect("an id");
+            let mut records = vec![street_called(id(), word, [lon + 0.02, lat])];
+            for step in 1..=9 {
+                let name = format!("{word} Quimb {step}");
+                let beside = [lon + f64::from(step) * 0.001, lat];
+                records.push(poi(id(), &name, "office:association", beside).into());
+            }
+            for record in records {
+                writer.add(&record, None).expect("record");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let (mut kinds, mut names) = (0, 0);
+        for (at, word) in words.iter().enumerate() {
+            let [lon, lat] = spot(at);
+            let focus = format!("{lon},{lat}");
+            let query = serde_urlencoded::to_string([("q", word), ("focus", &focus)]);
+            let path = format!("/autocomplete?{}&limit=8", query.expect("query"));
+            let found = get_ok(&router, &path).await["features"].take();
+            let rows = found.as_array().expect("features");
+            let street = rows
+                .iter()
+                .position(|row| row["properties"]["layer"] == "street");
+            let (row, seen) = if categories::is_listed_here(word, &Said::default()) {
+                (7, &mut kinds)
+            } else {
+                (0, &mut names)
+            };
+            *seen += 1;
+            assert_eq!(street, Some(row), "{word:?}: {rows:?}");
+        }
+        assert!(kinds > 5 && names > 5, "{kinds} kinds and {names} names");
     }
 
     #[tokio::test]
@@ -4073,14 +6288,14 @@ pub(crate) mod router_tests {
                 }
             }
         }
-        assert!(category_typo("parklaan").is_some());
+        assert!(kind_typo("parklaan", |_| true).is_some());
         for Scene { town, at, .. } in scenes {
             let query = serde_urlencoded::to_string([
                 ("q", format!("parkng, {town}")),
                 ("focus", format!("{},{}", at[0], at[1])),
             ])
             .expect("query");
-            let path = format!("/autocomplete?{query}");
+            let path = format!("/places?{query}");
             let found = send(&router, request("GET", &path)).await.json();
             let first = &found["features"][0];
             assert_eq!(first["properties"]["name"], "P1", "{town:?}");
@@ -4137,7 +6352,7 @@ pub(crate) mod router_tests {
         let router = build_router(state_for(&pack, true), None, None);
         for town in towns {
             for typed in [format!("parkng {town}"), format!("parkng, {town}")] {
-                let found = suggested(&router, &typed, 5).await;
+                let found = listed(&router, &typed).await;
                 assert_eq!(found[0]["properties"]["name"], "Here", "{typed:?}");
             }
             let typed = format!("old parkng walk, {town}");
@@ -4191,7 +6406,7 @@ pub(crate) mod router_tests {
             }
         }
         writer.finish().expect("finish");
-        assert!(category_typo("parklaan").is_some());
+        assert!(kind_typo("parklaan", |_| true).is_some());
         let router = build_router(state_for(&pack, true), None, None);
         for (village, _) in villages {
             for typed in [
@@ -4204,6 +6419,260 @@ pub(crate) mod router_tests {
                 assert_eq!(street, "Parklaan", "{typed:?}");
             }
         }
+    }
+
+    fn known_in(languages: u8, settled: crate::record::PlaceRecord) -> crate::record::PlaceRecord {
+        crate::record::PlaceRecord {
+            prominence: crate::record::Prominence {
+                importance: 0,
+                linked: true,
+                languages,
+            },
+            ..settled
+        }
+    }
+
+    #[tokio::test]
+    async fn a_place_called_so_in_the_next_town_yields_to_the_street_in_the_town_typed() {
+        use crate::record::{PlaceLayer, Record};
+        use crate::search::test_corpus::{address_record, write_located};
+
+        let named = [
+            ("Venuslaan", "Eindhoven", "Helmond", "Geldrop"),
+            ("Grand-Rue", "Mondercange", "Differdange", "Dudelange"),
+            ("Storgata", "Ørsta", "Volda", "Ålesund"),
+            ("Садовая", "Калуга", "Обнинск", "Таруса"),
+            ("Ερμού", "Αθήνα", "Πειραιάς", "Μαρούσι"),
+            ("Phố Huế", "Hà Nội", "Hải Dương", "Bắc Ninh"),
+        ];
+        let dir = TempDir::new("autocomplete-street-before-the-next-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        for (east, (called, town, next, bare)) in named.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let mut id = || ids.next().expect("an id");
+            let [held, beside, _] = [(town, 0.0), (next, 0.2), (bare, 0.1)].map(|(name, off)| {
+                let settled = place(id(), name, "town", [at[0] + off, at[1]]);
+                let settled = known_in(60, settled);
+                writer
+                    .add(&Record::Place(PlaceLayer::Locality, settled), None)
+                    .expect("town")
+            });
+            for number in ["2", "30"] {
+                let node = format!("osm:node:{}", id());
+                let house = address_record(&node, number, called, Some(town), None);
+                let context = within(&[(PlaceLayer::Locality, held)]);
+                write_located(&mut writer, house, [at[0] + 0.001, at[1]], context);
+            }
+            let shop = poi(id(), called, "shop:clothes", [at[0] + 0.2, at[1]]);
+            let context = within(&[(PlaceLayer::Locality, beside)]);
+            writer.add(&Record::Poi(shop), context).expect("shop");
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (called, town, next, bare) in named {
+            for (asked, is_a_street) in [(town, true), (next, false), (bare, false)] {
+                for typed in [format!("{called}, {asked}"), format!("{called} {asked}")] {
+                    let found = suggested(&router, &typed, 5).await;
+                    let first = &found[0]["properties"];
+                    let layer = if is_a_street { "address" } else { "poi" };
+                    assert_eq!(first["layer"], layer, "{typed:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_town_spelt_exactly_is_no_misspelt_kind_however_little_known_it_is() {
+        use crate::record::{PlaceLayer, Record};
+
+        let towns = [
+            "Capellen",
+            "Hotela",
+            "Muzeul",
+            "Ресторана",
+            "Αρτοποιείος",
+            "Reusel",
+        ];
+        let dir = TempDir::new("autocomplete-town-like-a-kind");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        for (east, town) in towns.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let mut id = || ids.next().expect("an id");
+            let settled = known_in(1, place(id(), town, "village", at));
+            writer
+                .add(&Record::Place(PlaceLayer::Locality, settled), None)
+                .expect("town");
+            for (name, category) in [
+                ("Chez Nous", "amenity:restaurant"),
+                ("Tents", "tourism:camp_site"),
+            ] {
+                let there = poi(id(), name, category, [at[0] + 0.01, at[1]]);
+                writer.add(&Record::Poi(there), None).expect("place");
+            }
+        }
+        writer.finish().expect("finish");
+        assert!(kind_typo("capellen", |_| true).is_some());
+        let router = build_router(state_for(&pack, true), None, None);
+        for town in towns {
+            for typed in [
+                format!("restaurant {town}"),
+                format!("{town} restaurant"),
+                format!("restaurnt {town}"),
+            ] {
+                let found = listed(&router, &typed).await;
+                assert_eq!(found[0]["properties"]["name"], "Chez Nous", "{typed:?}");
+            }
+        }
+    }
+
+    async fn a_supermarket_is_listed_in_each(
+        towns: impl IntoIterator<Item = (&'static str, crate::record::Prominence)>,
+    ) {
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
+
+        let dir = TempDir::new("autocomplete-kind-in-each-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let mut typed = Vec::new();
+        for (east, (town, prominence)) in towns.into_iter().enumerate() {
+            let (lon, lat) = (east as f64 * 10.0, 20.0 + east as f64);
+            for (called, off, shop) in [(town, 0.0, "Here"), ("Mill", 0.5, "Elsewhere")] {
+                let mut id = || ids.next().expect("an id");
+                let settled = PlaceRecord {
+                    prominence,
+                    ..place(id(), called, "town", [lon + off, lat])
+                };
+                writer
+                    .add(&Record::Place(PlaceLayer::Locality, settled), None)
+                    .expect("town");
+                let there = poi(id(), shop, "shop:supermarket", [lon + off + 0.01, lat]);
+                writer.add(&Record::Poi(there), None).expect("shop");
+            }
+            for text in [
+                format!("supermarket {town}"),
+                format!("supermarket in {town}"),
+                format!("{town} supermarket"),
+            ] {
+                let query = serde_urlencoded::to_string([("q", &text)]).expect("query");
+                typed.push((text.clone(), query.clone()));
+                for off in [0.2, 0.5] {
+                    typed.push((text.clone(), format!("{query}&focus={},{lat}", lon + off)));
+                }
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (text, typed) in typed {
+            let boxed = get_ok(&router, &format!("/autocomplete?{typed}&limit=5")).await;
+            assert_eq!(boxed["searches"][0]["text"], text, "{typed}");
+            assert!(!boxed["features"].to_string().contains("Here"), "{typed}");
+            let found = get_ok(&router, &format!("/places?{typed}&limit=5")).await;
+            let first = &found["features"][0]["properties"]["name"];
+            assert_eq!(first, "Here", "{typed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kind_is_listed_in_a_town_that_no_source_tells_of() {
+        let unknown = Default::default();
+        let towns = [
+            "Reusel",
+            "Gwadabawa",
+            "Ørsta",
+            "Таруса",
+            "Μαρούσι",
+            "Hà Giang",
+        ];
+        a_supermarket_is_listed_in_each(towns.map(|town| (town, unknown))).await;
+    }
+
+    #[tokio::test]
+    async fn a_kind_is_listed_in_a_town_whose_name_holds_a_word_that_may_be_short_for_another() {
+        let known = crate::record::Prominence {
+            importance: 0,
+            linked: true,
+            languages: 60,
+        };
+        let towns = ["Bury St Edmunds", "Fort St John", "Dr Phillips", "Ter Apel"];
+        a_supermarket_is_listed_in_each(towns.map(|town| (town, known))).await;
+    }
+
+    #[tokio::test]
+    async fn a_town_with_an_and_in_its_name_is_not_read_as_a_shop_with_the_sign() {
+        use crate::record::{PlaceLayer, Record};
+
+        let towns = [
+            ("Berkel en Rodenrijs", "Energy Berkel & Rodenrijs"),
+            ("Berg en Dal", "Gasterij Berg & Dal"),
+            ("Hof und Tal", "Bäckerei Hof & Tal"),
+            ("Pola y Campos", "Bodega Pola & Campos"),
+            ("Hill and Dale", "Hill & Dale Books"),
+        ];
+        let dir = TempDir::new("autocomplete-and-in-a-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        for (east, (town, shop)) in towns.into_iter().enumerate() {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let mut id = || ids.next().expect("an id");
+            let settled = known_in(1, place(id(), town, "village", at));
+            writer
+                .add(&Record::Place(PlaceLayer::Locality, settled), None)
+                .expect("town");
+            for (name, category) in [(shop, "shop:books"), ("Chez Nous", "amenity:restaurant")] {
+                let there = poi(id(), name, category, [at[0] + 0.01, at[1]]);
+                writer.add(&Record::Poi(there), None).expect("place");
+            }
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for (town, shop) in towns {
+            let found = suggested(&router, town, 5).await;
+            assert_eq!(found[0]["properties"]["name"], town, "{town:?}");
+            let found = listed(&router, &format!("restaurant {town}")).await;
+            assert_eq!(found[0]["properties"]["name"], "Chez Nous", "{town:?}");
+            let found = suggested(&router, shop, 5).await;
+            assert_eq!(found[0]["properties"]["name"], shop, "{shop:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_misspelt_name_with_its_town_is_kept_where_its_words_may_mean_a_kind() {
+        use crate::record::{PlaceLayer, Record};
+        use crate::search::test_corpus::{address_record, write_located};
+
+        let dir = TempDir::new("autocomplete-misspelt-name-with-town");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let settled = known_in(1, place(1, "Ellecom", "village", [6.09, 52.03]));
+        let held = writer
+            .add(&Record::Place(PlaceLayer::Locality, settled), None)
+            .expect("town");
+        let context = || within(&[(PlaceLayer::Locality, held)]);
+        for (id, name, category) in [
+            (2, "Anne Frankschool", "amenity:school"),
+            (3, "Weekmarkt", "amenity:marketplace"),
+        ] {
+            let there = poi(id, name, category, [6.1, 52.03]);
+            writer.add(&Record::Poi(there), context()).expect("place");
+        }
+        let house = address_record("osm:node:4", "1", "Mariaplein", Some("Ellecom"), None);
+        write_located(&mut writer, house, [6.09, 52.031], context());
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let found = suggested(&router, "Anne Frakschool Ellecom", 5).await;
+        assert_eq!(found[0]["properties"]["name"], "Anne Frankschool");
+        assert!(kind_typo("maraplein", |_| true).is_some());
+        let found = suggested(&router, "Maraplein Ellecom", 5).await;
+        assert_eq!(
+            found[0]["properties"]["address"]["street"], "Mariaplein",
+            "{found}"
+        );
     }
 
     #[tokio::test]
@@ -4258,7 +6727,7 @@ pub(crate) mod router_tests {
         let router = build_router(state_for(&pack, true), None, None);
         for town in towns {
             for typed in [format!("hotel {town}"), format!("{town} hotel")] {
-                let found = suggested(&router, &typed, 5).await;
+                let found = listed(&router, &typed).await;
                 assert_eq!(found[0]["properties"]["name"], "Grand", "{typed:?}");
             }
         }
@@ -6759,7 +9228,7 @@ pub(crate) mod router_tests {
                 (serde_json::json!("Lantern Cafe, Toronto"), None),
             ),
             (
-                "/places?q=coffeehouse&focus=-79.4,53.0",
+                "/places?q=coffee%20shop&focus=-79.4,53.0",
                 (serde_json::json!("Lantern Cafe, Toronto"), None),
             ),
             (
@@ -6791,6 +9260,1731 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_dish_or_a_kind_answers_the_places_that_have_it_nearest_first() {
+        let pack = TempDir::new("sought-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category, tags, east) in [
+            (1, "Alpha", "amenity:restaurant", "cuisine=vietnamese", 0.02),
+            (2, "Beta", "amenity:fast_food", "cuisine=sandwich", 0.001),
+            (3, "Gamma", "shop:bakery", "", 0.004),
+            (4, "Delta", "amenity:restaurant", "cuisine=american", 0.0005),
+            (5, "Banh Mi Corner", "amenity:cafe", "", 0.03),
+            (6, "Banh Mi Preschool", "amenity:kindergarten", "", 0.0003),
+            (
+                7,
+                "Epsilon",
+                "amenity:place_of_worship",
+                "religion=muslim",
+                0.03,
+            ),
+            (
+                8,
+                "Zeta",
+                "amenity:place_of_worship",
+                "religion=christian",
+                0.001,
+            ),
+            (
+                9,
+                "Eta",
+                "public_transport:station",
+                "railway=station",
+                0.05,
+            ),
+        ] {
+            let mut record = poi(id, name, category, [east, 0.0]);
+            record.details = crate::record::PoiDetails {
+                tags: tags
+                    .split(';')
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                ..Default::default()
+            }
+            .kept();
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("sought-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, expected) in [
+            ("banh%20mi", vec!["Alpha", "Banh Mi Corner", "Beta"]),
+            (
+                "b%C3%A1nh%20m%C3%AC",
+                vec!["Alpha", "Banh Mi Corner", "Beta"],
+            ),
+            ("cookies", vec!["Gamma"]),
+            ("vietnamese%20restaurant", vec!["Alpha"]),
+            ("mosque", vec!["Epsilon"]),
+            ("bahnhof", vec!["Eta"]),
+            ("%E9%A7%85", vec!["Eta"]),
+        ] {
+            let boxed = get_ok(&router, &format!("/autocomplete?q={query}&focus=0,0")).await;
+            let offered = boxed["searches"][0]["text"].as_str().expect("a search");
+            let offered = serde_urlencoded::to_string([("q", offered)]).expect("query");
+            for query in [&format!("q={query}"), &offered] {
+                let answer = get_ok(&router, &format!("/places?{query}&focus=0,0")).await;
+                let names = answer["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .filter_map(|feature| feature["properties"]["name"].as_str())
+                    .take(expected.len())
+                    .collect::<Vec<_>>();
+                assert_eq!(names, expected, "{query}");
+                let all = answer.to_string();
+                assert!(!all.contains("Delta") && !all.contains("Zeta"), "{all}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_closer_kind_leads_in_town_and_a_near_one_that_will_do_leads_before_it_far_away() {
+        for (gallery_lat, expected) in [(0.03, ["Gallery", "Museum"]), (0.3, ["Museum", "Gallery"])]
+        {
+            let pack = TempDir::new("town-reach-pack");
+            let mut writer = PackFixture::create(&pack).expect("writer");
+            for (id, name, category, lat) in [
+                (1, "Gallery", "tourism:gallery", gallery_lat),
+                (2, "Museum", "tourism:museum", 0.001),
+            ] {
+                let record = poi(id, name, category, [0.0, lat]);
+                writer.add(&record.into(), None).expect("place");
+            }
+            writer.finish().expect("finish");
+            let jobs = TempDir::new("town-reach-jobs");
+            let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+            let answer = get_ok(&router, "/places?q=art%20gallery&focus=0,0").await;
+            let names = answer["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .filter_map(|feature| feature["properties"]["name"].as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected, "{gallery_lat}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_of_a_kind_holds_the_nearest_however_rare_it_is_and_whatever_it_is_called() {
+        let mut seed = 7_u64;
+        let mut within = |span: f64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 40) as f64 / f64::from(1_u32 << 24) - 0.5) * span
+        };
+        let pack = TempDir::new("nearest-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut held = Vec::new();
+        for (kind, category, count) in [
+            ("cafe", "amenity:cafe", 900),
+            ("toilets", "amenity:toilets", 60),
+            ("restaurant", "amenity:restaurant", 90),
+            ("museum", "tourism:museum", 12),
+        ] {
+            for number in 0..count {
+                let point = [within(0.4), within(0.4)];
+                let name = match (kind, number % 3) {
+                    ("toilets", _) => String::new(),
+                    (_, 0) => format!("{kind} {number}"),
+                    _ => format!("Place {number}"),
+                };
+                let id = held.len() as i64 + 1;
+                writer
+                    .add(&poi(id, &name, category, point).into(), None)
+                    .expect("place");
+                held.push((kind, point));
+            }
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("nearest-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for _ in 0..6 {
+            let [lon, lat] = [within(0.2), within(0.2)];
+            for kind in ["cafe", "toilets", "restaurant", "museum"] {
+                let mut away = held
+                    .iter()
+                    .filter(|(held, _)| *held == kind)
+                    .map(|(_, point)| {
+                        crate::util::geo::haversine_m(lon, lat, point[0], point[1]).round()
+                    })
+                    .collect::<Vec<_>>();
+                away.sort_by(f64::total_cmp);
+                for limit in [1, 5, 10, 40] {
+                    let path = format!("/places?q={kind}&focus={lon},{lat}&limit={limit}");
+                    let answer = get_ok(&router, &path).await;
+                    let listed = answer["features"]
+                        .as_array()
+                        .expect("features")
+                        .iter()
+                        .filter_map(|place| place["properties"]["distance_m"].as_f64())
+                        .map(f64::round)
+                        .collect::<Vec<_>>();
+                    let nearest = &away[..limit.min(away.len())];
+                    assert_eq!(listed.len(), nearest.len(), "{path}");
+                    assert!(
+                        listed
+                            .iter()
+                            .zip(nearest)
+                            .all(|(listed, nearest)| (listed - nearest).abs() <= 1.0),
+                        "{path}: {listed:?} are not {nearest:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_place_that_says_the_kind_in_its_name_is_of_it_when_its_category_can_be() {
+        let pack = TempDir::new("said-in-name-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category, tags, lat) in [
+            (1, "Lingerie Lucia", "shop:clothes", vec![], 0.01),
+            (2, "Etam", "shop:clothes", vec!["clothes=underwear"], 0.3),
+            (3, "Lingerie Parking", "amenity:parking", vec![], 0.001),
+            (4, "Mode Paul", "shop:clothes", vec![], 0.002),
+        ] {
+            let mut record = poi(id, name, category, [0.0, lat]);
+            record.details = crate::record::PoiDetails {
+                tags: tags.into_iter().map(str::to_owned).collect(),
+                ..crate::record::PoiDetails::default()
+            }
+            .kept();
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("said-in-name-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let answer = get_ok(&router, "/places?q=lingerie&focus=0,0&lang=fr").await;
+        let names = answer["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .filter_map(|feature| feature["properties"]["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names[..2], ["Lingerie Lucia", "Etam"], "{names:?}");
+        assert!(!names.contains(&"Mode Paul"), "{names:?}");
+    }
+
+    fn known_town(
+        id: i64,
+        names: &[&str],
+        sort: &str,
+        at: [f64; 2],
+        importance: u8,
+    ) -> crate::record::Record {
+        let mut town = crate::http::test_records::place(id, names[0], sort, at);
+        town.alt_names = names[1..].iter().map(ToString::to_string).collect();
+        town.prominence = crate::record::Prominence {
+            linked: true,
+            languages: 40,
+            importance,
+        };
+        let layer = match sort {
+            "country" => crate::record::PlaceLayer::Country,
+            _ => crate::record::PlaceLayer::Locality,
+        };
+        crate::record::Record::Place(layer, town)
+    }
+
+    fn street_called(id: i64, name: &str, [lon, lat]: [f64; 2]) -> crate::record::Record {
+        crate::record::Record::Street(crate::record::StreetRecord {
+            other_ways: Default::default(),
+            language_names: Vec::new(),
+            road_class: crate::record::RoadClass::Residential,
+            alt_names: Vec::new(),
+            locality: None,
+            name: name.to_string(),
+            geometry: point_geometry(lon, lat),
+            representative_point: [lon, lat],
+            source: SourceProvenance::osm(ObjectType::Way, id),
+        })
+    }
+
+    #[tokio::test]
+    async fn an_area_found_by_any_of_its_names_never_yields_to_a_guessed_kind() {
+        let areas: [(&[&str], &str); 10] = [
+            (&["Köln", "Cologne", "Colonia", "Keulen"], "city"),
+            (&["日本", "Japan", "Japon", "Giappone"], "country"),
+            (&["Italia", "Italy", "Italie", "Italien"], "country"),
+            (&["中国", "China", "Chine", "Cina"], "country"),
+            (&["Sheffield"], "admin_level:8"),
+            (&["กรุงเทพมหานคร", "Bangkok"], "city"),
+            (&["Montréal", "Montreal"], "city"),
+            (&["Portland"], "city"),
+            (&["Toronto"], "city"),
+            (&["Collegno"], "town"),
+        ];
+        let misspelt = [
+            ("sheffeild", 5),
+            ("sheffild", 5),
+            ("bankok", 6),
+            ("colegno", 10),
+            ("colog", 1),
+            ("cologe", 1),
+            ("sheffi", 5),
+            ("monteal", 7),
+            ("portand", 8),
+            ("torono", 9),
+        ];
+        let kinds = [
+            "amenity:cafe",
+            "amenity:restaurant",
+            "amenity:animal_shelter",
+            "amenity:school",
+            "amenity:doctors",
+            "amenity:post_office",
+            "man_made:tower",
+            "tourism:motel",
+            "shop:clothes",
+            "shop:perfumery",
+        ];
+        for (importance, streets) in [(0, false), (165, false), (165, true)] {
+            let pack = TempDir::new("named-area-pack");
+            let mut writer = PackFixture::create(&pack).expect("writer");
+            let mut cities = Vec::new();
+            for (id, (names, sort)) in (1..).zip(areas) {
+                let at = match sort {
+                    "town" => [0.2, 0.0],
+                    _ => [40.0 + id as f64, 40.0],
+                };
+                let area = known_town(id, names, sort, at, importance);
+                let area = writer.add(&area, None).expect("area");
+                let size = crate::record::place_rank("city").expect("a rank");
+                if sort.starts_with(crate::record::ADMIN_LEVEL) {
+                    cities.push((area, size));
+                }
+            }
+            writer.set_town_ranks(cities);
+            for (id, category) in (100..).zip(kinds) {
+                let mut place = poi(id, "", category, [0.001 * (id - 99) as f64, 0.0]);
+                place.name = format!("Quill {id}");
+                place.details = crate::record::PoiDetails {
+                    tags: ["japanese", "italian", "chinese"]
+                        .map(|food| format!("cuisine={food}"))
+                        .to_vec(),
+                    ..crate::record::PoiDetails::default()
+                }
+                .kept();
+                writer.add(&place.into(), None).expect("place");
+            }
+            let named_after = areas.iter().flat_map(|(names, _)| names.iter());
+            for (id, name) in (200..).zip(named_after.filter(|_| streets)) {
+                let street = street_called(id, &format!("{name} Road"), [0.01, 0.01]);
+                writer.add(&street, None).expect("street");
+            }
+            writer.finish().expect("finish");
+            let jobs = TempDir::new("named-area-jobs");
+            let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+            let names = (1..).zip(areas).flat_map(|(id, (names, _))| {
+                let names = names.iter();
+                names.map(move |name| (*name, id))
+            });
+            for (typed, id) in names.chain(misspelt) {
+                for focus in ["", "&focus=0,0"] {
+                    let query = serde_urlencoded::to_string([("q", typed)]).expect("query");
+                    let answer = get_ok(&router, &format!("/autocomplete?{query}{focus}")).await;
+                    let rows = answer["features"].as_array().expect("features");
+                    let row = |row: &serde_json::Value| {
+                        row["properties"]["id"].as_str().map(str::to_owned)
+                    };
+                    let ids = rows.iter().filter_map(row).collect::<Vec<_>>();
+                    let area = format!("osm:relation:{id}");
+                    let told = format!("{typed:?} {focus} at {importance} {streets}: {ids:?}");
+                    let at = ids.iter().position(|id| *id == area).expect(&told);
+                    assert!(streets || at == 0, "{told}");
+                    let is_a_place = |id: &String| id.starts_with("osm:node:");
+                    assert!(!ids[..at].iter().any(is_a_place), "{told}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_town_that_shares_its_name_with_a_listed_kind_leads_where_it_is_the_likelier_one() {
+        use crate::country::CountryCode;
+
+        let pack = TempDir::new("town-or-kind-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut countries = Vec::new();
+        let mut codes = std::collections::HashMap::new();
+        for (id, name, code) in [(1, "Quilland", "FR"), (2, "Brimland", "AT")] {
+            let country = crate::http::test_records::place(id, name, "country", [60.0, 60.0]);
+            let mut areas = Vec::new();
+            let country = writer
+                .add_area(crate::record::PlaceLayer::Country, country, &mut areas)
+                .expect("country");
+            codes.insert(country, CountryCode::parse(code).expect("code"));
+            countries.push(crate::pack::RecordContext {
+                admin_context: crate::record::context::AdminContextTuple::from_tiers(areas),
+                ..Default::default()
+            });
+        }
+        let mut sizes = Vec::new();
+        for (id, name, (sort, size), at, importance, country) in [
+            (11, "Tours", ("admin_level:8", "city"), [4.0, 0.0], 145, 0),
+            (12, "Zug", ("town", ""), [6.0, 0.0], 139, 1),
+            (13, "Police", ("town", ""), [5.0, 0.0], 105, 1),
+            (14, "Bar", ("town", ""), [5.0, 1.0], 132, 1),
+            (
+                15,
+                "Sandwich",
+                ("admin_level:8", "town"),
+                [0.1, 0.0],
+                126,
+                0,
+            ),
+            (
+                16,
+                "Hospital",
+                ("admin_level:8", "village"),
+                [0.05, 0.0],
+                95,
+                0,
+            ),
+            (17, "Station", ("admin_level:8", ""), [0.06, 0.0], 95, 0),
+            (18, "Bank", ("village", ""), [0.07, 0.0], 95, 0),
+        ] {
+            let town = known_town(id, &[name], sort, at, importance);
+            let within = countries[country].clone();
+            let town = writer.add(&town, Some(within)).expect("town");
+            sizes.extend(crate::record::place_rank(size).map(|size| (town, size)));
+        }
+        writer.set_town_ranks(sizes);
+        let kinds = [
+            ("Travel", "shop:travel_agency"),
+            ("Bread", "amenity:fast_food"),
+            ("Clinic", "amenity:hospital"),
+            ("Halt", "railway:station"),
+            ("Guard", "amenity:police"),
+            ("Drinks", "amenity:bar"),
+            ("Rooms", "tourism:hotel"),
+            ("Money", "amenity:bank"),
+        ];
+        let mut ids = 100..;
+        for (name, category) in kinds {
+            for at in 1..=3 {
+                let id = ids.next().expect("an id");
+                let name = format!("Quill {name}");
+                let mut place = poi(id, &name, category, [0.01 * f64::from(at), 0.01]);
+                if category == "amenity:fast_food" {
+                    place.details = crate::record::PoiDetails {
+                        tags: vec!["cuisine=sandwich".to_owned()],
+                        ..crate::record::PoiDetails::default()
+                    }
+                    .kept();
+                }
+                let within = countries[0].clone();
+                writer.add(&place.into(), Some(within)).expect("place");
+            }
+        }
+        let home = house(91, [0.0, 0.0], address("1", "Quill Row"));
+        let within = countries[0].clone();
+        writer.add(&home.into(), Some(within)).expect("house");
+        let far_hotel = poi(90, "Brim Rooms", "tourism:hotel", [4.01, 0.0]);
+        writer.add(&far_hotel.into(), None).expect("hotel");
+        for (id, name) in (300..).zip(["Rue de Tours", "Police Lane", "Bar Hill", "Zug Road"]) {
+            let street = street_called(id, name, [0.01, 0.02]);
+            let within = countries[0].clone();
+            writer.add(&street, Some(within)).expect("street");
+        }
+        writer.set_country_codes(codes);
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("town-or-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let told = async |path: &str, typed: &str| {
+            let query = serde_urlencoded::to_string([("q", typed)]).expect("query");
+            let answer = get_ok(&router, &format!("/{path}?{query}&focus=0,0")).await;
+            let rows = answer["features"].as_array().cloned().unwrap_or_default();
+            rows.iter()
+                .filter_map(|row| row["properties"]["name"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        for (typed, leads) in [
+            ("tours", ["Tours", "Quill Travel", "Quill Travel"]),
+            ("sandwich", ["Sandwich", "Quill Bread", "Quill Bread"]),
+            ("zug", ["Quill Halt", "Quill Halt", "Zug"]),
+            ("bar", ["Quill Drinks", "Quill Drinks", "Bar"]),
+            ("police", ["Quill Guard", "Quill Guard", "Quill Guard"]),
+            ("hospital", ["Quill Clinic", "Quill Clinic", "Quill Clinic"]),
+            ("station", ["Quill Halt", "Quill Halt", "Quill Halt"]),
+            ("bank", ["Quill Money", "Quill Money", "Quill Money"]),
+        ] {
+            let names = told("places", typed).await;
+            let shown = names.iter().take(3).map(String::as_str);
+            assert_eq!(shown.collect::<Vec<_>>(), leads, "{typed}: {names:?}");
+            let boxed = told("autocomplete", typed).await;
+            assert!(
+                !boxed.iter().any(|name| name.starts_with("Quill")),
+                "{typed}: {boxed:?}"
+            );
+        }
+        for (typed, first) in [
+            ("hotel tours", "Brim Rooms"),
+            ("tours hotel", "Brim Rooms"),
+            ("hotel bar", "Quill Rooms"),
+        ] {
+            let names = told("places", typed).await;
+            assert_eq!(names[0], first, "{typed}: {names:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn searches_are_offered_in_the_language_asked_for_and_only_for_kinds_within_reach() {
+        let pack = TempDir::new("offered-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut areas = Vec::new();
+        let country = crate::http::test_records::place(1, "Deutschland", "country", [0.0, 0.0]);
+        let country = writer
+            .add_area(crate::record::PlaceLayer::Country, country, &mut areas)
+            .expect("country");
+        let context = || crate::pack::RecordContext {
+            admin_context: crate::record::context::AdminContextTuple::from_tiers(areas.clone()),
+            ..Default::default()
+        };
+        for (id, category, at) in [
+            (2, "shop:jewelry", [0.001, 0.0]),
+            (3, "craft:tailor", [3.0, 0.0]),
+        ] {
+            let place = poi(id, "Quill", category, at);
+            writer.add(&place.into(), Some(context())).expect("place");
+        }
+        let home = house(4, [0.0, 0.0], address("1", "Quill Row"));
+        writer.add(&home.into(), Some(context())).expect("house");
+        writer.set_default_languages([(country, "de".to_string())].into_iter().collect());
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("offered-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let offered = async |params: &[(&str, &str)]| {
+            let params = serde_urlencoded::to_string(params).expect("query");
+            let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+            let rows = answer["searches"].as_array().cloned().unwrap_or_default();
+            rows.iter()
+                .filter_map(|row| row["text"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let watches = "replace watch battery";
+        let tailoring = "tailoring services";
+        let here = ("focus", "0,0");
+        let german = offered(&[("q", watches), here]).await;
+        let french = offered(&[("q", watches), here, ("lang", "fr")]).await;
+        let french_anywhere = offered(&[("q", watches), ("lang", "fr")]).await;
+        assert_eq!(german, ["Juwelier"]);
+        assert_eq!(french, ["Bijouterie"]);
+        assert_eq!(french_anywhere, french);
+        for (regional, language) in [("fr-CA", &french), ("de-AT", &german)] {
+            let told = offered(&[("q", watches), ("lang", regional)]).await;
+            assert_eq!(&told, language, "{regional}");
+        }
+        assert!(!offered(&[("q", tailoring)]).await.is_empty());
+        assert_eq!(
+            offered(&[("q", tailoring), here]).await,
+            Vec::<String>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_misspelt_kind_yields_only_to_a_name_told_in_a_language_spoken_there() {
+        let pack = TempDir::new("told-there-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut areas = Vec::new();
+        let named = |code: &str, name: &str| vec![(code.to_string(), name.to_string())];
+        let mut told = std::collections::HashMap::new();
+        for (id, own, sort, at, code, name) in [
+            (1, "Quilland", "country", [0.0, 0.0], "it", "Stati Uniti"),
+            (2, "กรุงเทพมหานคร", "city", [40.0, 40.0], "en", "Bangkok"),
+            (3, "Brimville", "city", [41.0, 40.0], "it", "Hotlandia"),
+        ] {
+            let crate::record::Record::Place(layer, area) =
+                known_town(id, &[own, name], sort, at, 165)
+            else {
+                unreachable!("a town is a place");
+            };
+            let area = writer.add_area(layer, area, &mut areas).expect("area");
+            told.insert(area, named(code, name));
+        }
+        let (_, country) = areas[0];
+        let context = || within(&areas[..1]);
+        for (id, category) in (4..).zip(["railway:station", "tourism:hotel"]) {
+            let place = poi(id, "Quill", category, [0.001, 0.0]);
+            writer.add(&place.into(), context()).expect("place");
+        }
+        let home = house(9, [0.0, 0.0], address("1", "Quill Row"));
+        writer.add(&home.into(), context()).expect("house");
+        writer.set_language_names(told);
+        writer.set_default_languages([(country, "en".to_string())].into_iter().collect());
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("told-there-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (path, typed, lang, first) in [
+            ("places", "statin", "", "Quill"),
+            ("autocomplete", "statin", "&lang=it", "Stati Uniti"),
+            ("places", "hotl", "", "Quill"),
+            ("autocomplete", "hotl", "&lang=it", "Hotlandia"),
+            ("autocomplete", "bankok", "", "Bangkok"),
+        ] {
+            let path = format!("/{path}?q={typed}&focus=0,0{lang}");
+            let answer = get_ok(&router, &path).await;
+            let name = &answer["features"][0]["properties"]["name"];
+            assert_eq!(name, first, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_place_without_a_name_is_found_by_its_kind_and_called_by_it() {
+        let pack = TempDir::new("nameless-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category, lat) in [
+            (1, "", "amenity:toilets", 0.001),
+            (2, "Museum", "tourism:museum", 0.002),
+            (3, "", "leisure:playground", 0.003),
+            (4, "", "amenity:charging_station", 0.004),
+        ] {
+            let mut record = poi(id, name, category, [0.0, lat]);
+            record.address = (id == 4).then(|| AddressComponents {
+                locality: Some("Springfield".to_owned()),
+                ..address("7", "Quill Street")
+            });
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("nameless-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (path, name) in [
+            ("/places?q=toilets&focus=0,0", "Restroom"),
+            ("/places?q=charging+station&focus=0,0", "Charging Station"),
+            ("/places?q=toilets&focus=0,0&lang=en-GB", "Toilets"),
+            ("/places?q=Spielplatz&focus=0,0&lang=de", "Spielplatz"),
+            (
+                "/places?q=playground&focus=0,0&lang=fr",
+                "Aire de jeux pour enfants",
+            ),
+            ("/reverse?lon=0&lat=0&layer=poi&radius=300", "Museum"),
+        ] {
+            let answer = get_ok(&router, path).await;
+            let place = &answer["features"][0]["properties"];
+            assert_eq!(place["name"].as_str(), Some(name), "{path}: {place}");
+            assert!(
+                place["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with(name)),
+                "{path}: {place}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn words_that_only_say_how_leave_what_is_asked_and_where() {
+        let pack = TempDir::new("phrase-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, at) in [(1, "Springfield", [0.0, 0.4]), (2, "Best", [0.3, 0.0])] {
+            let town = crate::http::test_records::place(id, name, "city", at);
+            writer
+                .add(
+                    &crate::record::Record::Place(crate::record::PlaceLayer::Locality, town),
+                    None,
+                )
+                .expect("town");
+        }
+        for (id, name, category, tags, at) in [
+            (
+                2,
+                "Alpha",
+                "amenity:restaurant",
+                "cuisine=sushi",
+                [0.01, 0.0],
+            ),
+            (3, "Beta", "tourism:hotel", "", [0.02, 0.0]),
+            (
+                4,
+                "Gamma",
+                "amenity:restaurant",
+                "cuisine=sushi",
+                [0.01, 0.4],
+            ),
+            (5, "Delta", "tourism:hotel", "", [0.02, 0.4]),
+            (6, "Zeta", "shop:hardware", "", [0.001, 0.0]),
+            (7, "Best Vending", "shop:convenience", "", [0.02, 0.41]),
+            (8, "Open Hotels Trust", "office:charity", "", [0.02, 0.42]),
+            (9, "Epsilon", "tourism:hotel", "", [0.3, 0.01]),
+            (
+                10,
+                "Omega Restaurant",
+                "amenity:restaurant",
+                "",
+                [0.03, 0.0],
+            ),
+            (11, "Quillby", "amenity:cafe", "", [0.04, 0.0]),
+            (12, "Kestrel", "amenity:cafe", "", [0.035, 0.0]),
+        ] {
+            let mut record = poi(id, name, category, at);
+            record.details = crate::record::PoiDetails {
+                tags: (!tags.is_empty())
+                    .then(|| tags.to_string())
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }
+            .kept();
+            record.brand = (name == "Quillby").then(|| crate::record::Brand {
+                name: name.to_string(),
+                wikidata: None,
+            });
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("phrase-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, expected) in [
+            ("best cheap sushi", Some("Alpha")),
+            ("authentic sushi near me", Some("Alpha")),
+            ("ホテル 現在地付近", Some("Beta")),
+            ("cheap hotels", Some("Beta")),
+            ("günstige hotels", Some("Beta")),
+            ("hoteles baratos", Some("Beta")),
+            ("best sushi in springfield", Some("Gamma")),
+            ("cheap hotels springfield", Some("Delta")),
+            ("cheap hotels in Barcelona", None),
+            ("somewhere to stay in Ulaanbaatar", None),
+            ("best cheap", None),
+            ("best hotels", Some("Beta")),
+            ("hotels open now", Some("Beta")),
+            ("hotels near me", Some("Beta")),
+            ("hotels best", Some("Epsilon")),
+            ("restaurants near me", Some("Alpha")),
+            ("nice restaurants", Some("Alpha")),
+            ("open 24 hours hotels", Some("Beta")),
+            ("takeaway sushi", Some("Alpha")),
+            ("quillby near me", Some("Quillby")),
+            ("nearest quillby", Some("Quillby")),
+            ("near quillby", Some("Quillby")),
+            ("quillby open now", Some("Quillby")),
+            ("quillby cafe", Some("Quillby")),
+            ("cheap quillby cafe near me", Some("Quillby")),
+            ("cafe near me", Some("Kestrel")),
+            ("quillby restaurant near me", Some("Quillby")),
+            ("quillby hotel near me", Some("Quillby")),
+            ("quill bys", None),
+            ("best vending near me", Some("Best Vending")),
+            ("truck hotels nearby", Some("Beta")),
+            ("saltwater sushi near me", Some("Alpha")),
+            ("ulaanbaatar hotels near me", Some("Beta")),
+            ("ulaanbaatar hotels", None),
+            ("hotels springfield near me", Some("Delta")),
+        ] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            let answer = get_ok(&router, &format!("/places?{params}")).await;
+            let first = answer["features"][0]["properties"]["name"].as_str();
+            assert_eq!(first, expected, "{query}");
+            let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+            let first = answer["features"][0]["properties"]["name"].as_str();
+            let named = expected.filter(|name| ["Quillby", "Best Vending"].contains(name));
+            assert!(named.is_none() || first == named, "{query}: {first:?}");
+            let nameless = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Kestrel"];
+            assert!(
+                first.is_none_or(|first| !nameless.contains(&first)),
+                "{query}: {first:?}"
+            );
+        }
+
+        let ask = async |endpoint: &str, params: &[(&str, &str)]| {
+            let params = serde_urlencoded::to_string(params).expect("query");
+            get_ok(&router, &format!("/{endpoint}?{params}")).await
+        };
+        for typed in ["sushi near me", "quillby open now"] {
+            let (subject, _) = typed.split_once(' ').expect("a word behind it");
+            for end in subject.len()..=typed.len() {
+                let query = &typed[..end];
+                let answer = ask("autocomplete", &[("q", query), ("focus", "0,0")]).await;
+                let first = answer["features"][0]["properties"]["name"].as_str();
+                let search = answer["searches"][0]["text"].as_str();
+                if subject == "sushi" {
+                    assert_eq!((first, search), (None, Some("sushi")), "{query}: {answer}");
+                } else {
+                    assert_eq!(first, Some("Quillby"), "{query}");
+                }
+            }
+        }
+        for (bbox, name) in [
+            ("-0.1,-0.1,0.1,0.1", Some("Alpha")),
+            ("-0.05,0.35,0.05,0.45", Some("Gamma")),
+            ("-9,-9,9,9", None),
+        ] {
+            let answer = ask("places", &[("q", "sushi"), ("bbox", bbox)]).await;
+            let first = &answer["features"][0]["properties"];
+            assert_eq!(first["name"].as_str(), name, "{bbox}");
+            assert!(first["distance_m"].is_null(), "{bbox}");
+        }
+        for (query, search) in [
+            ("sush", Some("sushi")),
+            ("hotel", Some("hotel")),
+            ("springfield", None),
+        ] {
+            let answer = ask("autocomplete", &[("q", query)]).await;
+            assert_eq!(answer["searches"][0]["text"].as_str(), search, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_brand_beside_a_place_is_the_nearest_of_that_brand_to_it() {
+        let pack = TempDir::new("brand-place-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, at) in [
+            (1, "Springfield", [0.0, 0.4]),
+            (2, "Shelbyville", [0.3, 0.0]),
+        ] {
+            let town = crate::http::test_records::place(id, name, "city", at);
+            let layer = crate::record::PlaceLayer::Locality;
+            let town = crate::record::Record::Place(layer, town);
+            writer.add(&town, None).expect("town");
+        }
+        for (id, name, brand, category, tags, at) in [
+            (3, "Quill & Bee", true, "amenity:cafe", "", [0.01, 0.0]),
+            (4, "Quill & Bee", true, "amenity:cafe", "", [0.02, 0.43]),
+            (5, "Kestrel", false, "amenity:cafe", "", [0.0, 0.41]),
+            (
+                6,
+                "Lark",
+                false,
+                "amenity:restaurant",
+                "diet:vegan=only",
+                [0.005, 0.0],
+            ),
+            (
+                7,
+                "Wren",
+                false,
+                "amenity:cafe",
+                "diet:vegan=only",
+                [0.03, 0.0],
+            ),
+            (8, "Finch", false, "shop:hairdresser", "", [0.02, 0.0]),
+            (9, "Swift", false, "shop:bakery", "", [0.02, 0.01]),
+            (
+                10,
+                "Shelbyville Bee",
+                false,
+                "shop:florist",
+                "",
+                [0.3, 0.001],
+            ),
+        ] {
+            let mut record = poi(id, name, category, at);
+            record.details = crate::record::PoiDetails {
+                tags: (!tags.is_empty())
+                    .then(|| tags.to_string())
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }
+            .kept();
+            record.brand = brand.then(|| crate::record::Brand {
+                name: name.to_string(),
+                wikidata: None,
+            });
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("brand-place-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, name, at) in [
+            ("quill & bee", "Quill & Bee", [0.01, 0.0]),
+            ("quill & bee springfield", "Quill & Bee", [0.02, 0.43]),
+            ("springfield quill and bee", "Quill & Bee", [0.02, 0.43]),
+            ("quill & bee in springfield", "Quill & Bee", [0.02, 0.43]),
+            ("quill & bee shelbyville", "Quill & Bee", [0.01, 0.0]),
+            ("cafe springfield", "Kestrel", [0.0, 0.41]),
+            ("vegan cafe", "Wren", [0.03, 0.0]),
+            ("cafe vegan", "Wren", [0.03, 0.0]),
+            ("vegan bakery", "Swift", [0.02, 0.01]),
+            ("haircut nearby", "Finch", [0.02, 0.0]),
+            ("haircut for men", "Finch", [0.02, 0.0]),
+        ] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            let is_named = query.contains("quill");
+            for endpoint in ["places", "autocomplete"] {
+                if endpoint == "autocomplete" && !is_named {
+                    continue;
+                }
+                let answer = get_ok(&router, &format!("/{endpoint}?{params}")).await;
+                let first = &answer["features"][0];
+                let found = first["properties"]["name"].as_str();
+                assert_eq!(found, Some(name), "{endpoint} {query}");
+                let point = &first["geometry"]["coordinates"];
+                assert_eq!(*point, serde_json::json!(at), "{endpoint} {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_opens_with_a_number_is_found_while_it_is_typed() {
+        let pack = TempDir::new("number-name-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category) in [
+            (1, "7-Eleven", "shop:convenience"),
+            (2, "Eleven Market", "shop:supermarket"),
+        ] {
+            let record = poi(id, name, category, [0.01, 0.0]);
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("number-name-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for query in ["7-eleven", "7 eleven", "7-ele", "7-eleven near me"] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+            let first = answer["features"][0]["properties"]["name"].as_str();
+            assert_eq!(first, Some("7-Eleven"), "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_or_a_street_half_typed_is_not_read_as_a_kind() {
+        let pack = TempDir::new("half-typed-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category) in [
+            (1, "De Driehoek", "amenity:restaurant"),
+            (2, "Driemond", "tourism:hotel"),
+            (3, "Haasdijk", "amenity:doctors"),
+            (4, "Kaap", "shop:spices"),
+        ] {
+            let record = poi(id, name, category, [0.01, 0.0]);
+            writer.add(&record.into(), None).expect("place");
+        }
+        let street = crate::http::test_records::address("1", "Peperstraat");
+        let house = crate::http::test_records::house(5, [0.02, 0.0], street);
+        writer.add(&house.into(), None).expect("house");
+        let mut street = crate::http::test_records::address("2", "Kattebos");
+        street.locality = Some("Veen".to_string());
+        let house = crate::http::test_records::house(6, [0.02, 0.01], street);
+        writer.add(&house.into(), None).expect("house");
+        for (id, name, at) in [
+            (7, "Veen", [0.02, 0.01]),
+            (8, "Blerick", [0.1, 0.0]),
+            (9, "Hout Blerick", [1.0, 1.0]),
+        ] {
+            let town = crate::http::test_records::place(id, name, "town", at);
+            let layer = crate::record::PlaceLayer::Locality;
+            writer
+                .add(&crate::record::Record::Place(layer, town), None)
+                .expect("town");
+        }
+        for (id, category) in [(10, "shop:pet"), (11, "shop:trade")] {
+            let record = poi(id, "Gamma", category, [0.02, 0.0]);
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("half-typed-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, expected) in [
+            ("de dri", "De Driehoek"),
+            ("peperst", "Peperstraat"),
+            ("kattebos veen", "Kattebos"),
+            ("hout blerick", "Hout Blerick"),
+        ] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+            let first = answer["features"][0]["properties"]["name"].as_str();
+            assert!(
+                first.is_some_and(|first| first.contains(expected)),
+                "{query}: {first:?}"
+            );
+        }
+        let answer = get_ok(&router, "/places?q=goedkope+hotel&focus=0,0").await;
+        assert_eq!(answer["features"][0]["properties"]["name"], "Driemond");
+    }
+
+    fn write_streets_that_spell_kinds(pack: &Path) -> Vec<(&'static str, [f64; 2])> {
+        const EVERY: usize = 307;
+        let words = categories::strong_words_starting("")
+            .filter(|word| !word.contains(' ') && (4..=12).contains(&word.chars().count()))
+            .step_by(EVERY)
+            .filter_map(|word| {
+                let wanted = categories::wanted(word, &Said::default())?;
+                Some((word, *wanted.steps.first()?.first()?))
+            })
+            .filter(|(_, kind)| !kind.is_cuisine())
+            .collect::<Vec<_>>();
+        assert!(words.len() > 20, "{} words", words.len());
+        let mut writer = PackFixture::create(pack).expect("writer");
+        let spot = |at: usize| [(at % 12) as f64 * 10.0, (at / 12) as f64 * 5.0];
+        for (at, (word, kind)) in words.iter().enumerate() {
+            let [lon, lat] = spot(at);
+            let id = at as i64 * 2 + 1;
+            let category = kind.category.replacen(' ', ":", 1);
+            let mut there = poi(id, "Vosmaer", &category, [lon + 0.001, lat]);
+            there.details = crate::record::PoiDetails {
+                tags: kind.tags.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            }
+            .kept();
+            writer.add(&there.into(), None).expect("a place");
+            let home = house(
+                id + 1,
+                [lon + 0.02, lat],
+                address("1", &format!("{word}squast")),
+            );
+            writer.add(&home.into(), None).expect("a house");
+        }
+        writer.finish().expect("finish");
+        let spots = words.into_iter().enumerate();
+        spots.map(|(at, (word, _))| (word, spot(at))).collect()
+    }
+
+    #[tokio::test]
+    async fn a_street_keeps_its_row_while_its_letters_spell_a_kind_of_place() {
+        let pack = TempDir::new("street-or-kind-pack");
+        let words = write_streets_that_spell_kinds(&pack);
+        let jobs = TempDir::new("street-or-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let mut streets = 0;
+        for &(word, [lon, lat]) in &words {
+            let focus = format!("{lon},{lat}");
+            for ending in ["", "s", "sq", "squ", "squast"] {
+                let typed = format!("{word}{ending}");
+                let query = serde_urlencoded::to_string([("q", &typed), ("focus", &focus)]);
+                let query = query.expect("query");
+                let answer = get_ok(&router, &format!("/autocomplete?{query}")).await;
+                let boxed = answer["features"].to_string();
+                assert!(!boxed.contains("Vosmaer"), "{typed}: {boxed}");
+                let alone = get_ok(&router, &format!("/autocomplete?{query}&layer=address")).await;
+                let street = format!("{word}squast");
+                if alone["features"].to_string().contains(&street) {
+                    streets += 1;
+                    assert!(boxed.contains(&street), "{typed}: {boxed}");
+                }
+                if !categories::is_listed_here(&typed, &Said::default()) {
+                    let rows = answer["searches"].to_string();
+                    assert!(!rows.contains(&format!("{typed:?}")), "{typed}: {rows}");
+                }
+                if ending.is_empty() {
+                    let offered = answer["searches"][0]["text"].as_str();
+                    let offered = offered.unwrap_or_else(|| panic!("no search for {typed}"));
+                    let query = serde_urlencoded::to_string([("q", offered), ("focus", &focus)]);
+                    let query = query.expect("query");
+                    let picked = get_ok(&router, &format!("/places?{query}")).await;
+                    let first = &picked["features"][0]["properties"]["name"];
+                    assert_eq!(first, "Vosmaer", "{typed}, then {offered}");
+                }
+            }
+        }
+        assert!(streets > 4 * words.len(), "{streets} streets");
+    }
+
+    const CHAINS: [&str; 10] = [
+        "Vorkel Donuts",
+        "7-Vorkel",
+        "Vorkel's",
+        "Vorkel & Quimb",
+        "Воркель Кава",
+        "Φόρκελ Αγορά",
+        "بانک فورکل",
+        "फोरकल बाज़ार",
+        "보르켈 커피",
+        "ヴォルケルマート",
+    ];
+
+    fn write_chains(pack: &Path) -> Vec<Vec<String>> {
+        let mut writer = PackFixture::create(pack).expect("writer");
+        let mut ids = 1..;
+        let mut branches = Vec::new();
+        for (at, name) in (0_u32..).zip(CHAINS) {
+            let mut add = |name: &str,
+                           category: &str,
+                           north: f64,
+                           brand: Option<crate::record::Brand>,
+                           old: &str| {
+                let id = ids.next().expect("an id");
+                let spot = [f64::from(at) * 10.0, 20.0 + north];
+                let mut shop = poi(id, name, category, spot);
+                shop.brand = brand;
+                shop.alt_names = Vec::from_iter((!old.is_empty()).then(|| old.to_string()));
+                writer.add(&shop.into(), None).expect("a shop");
+                format!("osm:node:{id}")
+            };
+            let brand = |wikidata: Option<u32>| crate::record::Brand {
+                name: name.to_string(),
+                wikidata,
+            };
+            let item = Some(100 + at);
+            let kind = "shop:convenience";
+            let mut near = vec![
+                (0.09, add(name, kind, 0.09, Some(brand(item)), "")),
+                (0.01, add(name, kind, 0.01, Some(brand(item)), "")),
+                (0.05, add(name, kind, 0.05, Some(brand(None)), "")),
+                (0.03, add(name, kind, 0.03, None, "")),
+                (0.07, add(name, "amenity:fuel", 0.07, Some(brand(item)), "")),
+            ];
+            add("Quimb Chicken", "amenity:fast_food", 0.001, None, name);
+            add(name, "railway:station", 0.002, None, "");
+            near.sort_by(|(one, _), (other, _)| f64::total_cmp(one, other));
+            branches.push(near.into_iter().map(|(_, id)| id).collect());
+        }
+        writer.finish().expect("finish");
+        branches
+    }
+
+    #[tokio::test]
+    async fn a_chain_is_offered_by_its_name_and_its_row_lists_its_branches_nearest_first() {
+        let dir = TempDir::new("chains");
+        let pack = dir.join("pack");
+        let branches = write_chains(&pack);
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = async |path: &str, q: &str, at: usize, limit: usize| {
+            let focus = format!("{},20", at as f64 * 10.0);
+            let limit = limit.to_string();
+            let query = [("q", q), ("focus", &focus), ("limit", &limit)];
+            let query = serde_urlencoded::to_string(query).expect("query");
+            get_ok(&router, &format!("{path}?{query}")).await
+        };
+        let mut offered = 0;
+        for (at, (name, branches)) in CHAINS.into_iter().zip(&branches).enumerate() {
+            let row = serde_json::json!({ "type": "chain", "text": name });
+            let letters = name.chars().collect::<Vec<_>>();
+            for typed in 4..=letters.len() {
+                let is_whole = typed == letters.len();
+                let typed = letters[..typed].iter().collect::<String>();
+                let answer = ask("/autocomplete", &typed, at, 8).await;
+                let rows = answer["features"].as_array().expect("features");
+                let is_a_branch =
+                    |row: &serde_json::Value| row["properties"]["brand"]["name"] == name;
+                let is_listed = rows.iter().any(is_a_branch);
+                assert!(is_listed || !is_whole, "{typed}: {answer}");
+                assert_eq!(answer["searches"][0] == row, is_listed, "{typed}: {answer}");
+                offered += usize::from(is_listed);
+            }
+            for limit in [1, 3, 20] {
+                let answer = ask("/places", name, at, limit).await;
+                let found = answer["features"].as_array().expect("features");
+                let found = (found.iter().map(|row| &row["properties"]))
+                    .filter(|shop| shop["category"] != "railway:station")
+                    .map(|shop| shop["id"].as_str().expect("an id").to_string())
+                    .collect::<Vec<_>>();
+                let nearest = branches.iter().take(limit).cloned().collect::<Vec<_>>();
+                assert_eq!(found, nearest, "{name} at {limit}");
+            }
+        }
+        assert!(offered > 50, "{offered}");
+    }
+
+    #[tokio::test]
+    async fn a_brand_with_one_place_in_reach_is_no_chain_to_list() {
+        let dir = TempDir::new("no-chain");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, north) in [(1, 0.01), (2, 3.0)] {
+            let mut shop = poi(id, "Vorkel Donuts", "shop:convenience", [0.0, north]);
+            shop.brand = Some(crate::record::Brand {
+                name: "Vorkel Donuts".to_string(),
+                wikidata: Some(7),
+            });
+            writer.add(&shop.into(), None).expect("a shop");
+        }
+        for (id, north) in [(3, 0.01), (4, 0.02), (5, 0.03)] {
+            let church = poi(id, "Quimb Chapel", "amenity:place_of_worship", [0.0, north]);
+            writer.add(&church.into(), None).expect("a church");
+        }
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for typed in ["vorkel", "vorkel+donuts", "quimb", "quimb+chapel"] {
+            let answer = get_ok(&router, &format!("/autocomplete?q={typed}&focus=0,0")).await;
+            assert!(!answer["features"].as_array().expect("features").is_empty());
+            assert!(
+                !answer["searches"].to_string().contains("chain"),
+                "{typed}: {answer}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_answered_with_a_house_number_offers_no_searches() {
+        let pack = TempDir::new("house-or-kind-pack");
+        let words = write_streets_that_spell_kinds(&pack);
+        let jobs = TempDir::new("house-or-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let mut houses = 0;
+        for &(word, [lon, lat]) in &words {
+            let letters = word.chars().collect::<Vec<_>>();
+            for typed in 1..=letters.len() {
+                let begun = letters[..typed].iter().collect::<String>();
+                for typed in [format!("1 {begun}"), format!("{begun} 1")] {
+                    let focus = format!("{lon},{lat}");
+                    let query = serde_urlencoded::to_string([("q", &typed), ("focus", &focus)]);
+                    let query = query.expect("query");
+                    let answer = get_ok(&router, &format!("/autocomplete?{query}")).await;
+                    if answer["features"][0]["properties"]["layer"] == "address" {
+                        houses += 1;
+                        let offered = answer["searches"].as_array();
+                        assert!(offered.is_none_or(Vec::is_empty), "{typed}: {offered:?}");
+                    }
+                }
+            }
+        }
+        assert!(houses > 4 * words.len(), "{houses} houses");
+    }
+
+    #[tokio::test]
+    async fn a_place_is_found_by_the_words_of_its_name_though_they_read_as_a_kind_and_a_town() {
+        use crate::record::{PlaceLayer, Record};
+
+        let pack = TempDir::new("kind-and-town-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let town = place(1, "Vosmaer", "city", [0.1, 0.1]);
+        let town = Record::Place(PlaceLayer::Locality, town);
+        writer.add(&town, None).expect("a town");
+        for (id, name, at) in [
+            (2, "Vosmaer Coffee", [0.0, 0.0]),
+            (3, "Orchwick", [0.1, 0.1]),
+        ] {
+            let cafe = poi(id, name, "amenity:cafe", at);
+            writer.add(&cafe.into(), None).expect("a cafe");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("kind-and-town-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let typed = "/autocomplete?q=vosmaer+coffee+shop&focus=0,0";
+        let answer = get_ok(&router, typed).await;
+        let boxed = answer["features"].to_string();
+        assert!(boxed.contains("Vosmaer Coffee"), "{boxed}");
+        assert!(!boxed.contains("Orchwick"), "{boxed}");
+    }
+
+    #[tokio::test]
+    async fn a_place_called_what_was_typed_comes_before_places_of_the_kind_beside_it() {
+        let pack = TempDir::new("name-before-kind-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let kinds = [
+            ("restaurant", "amenity:restaurant"),
+            ("hotel", "tourism:hotel"),
+            ("pharmacy", "amenity:pharmacy"),
+            ("bakery", "shop:bakery"),
+            ("museum", "tourism:museum"),
+        ];
+        let names = ["Quillby", "Vosmaer Zanten", "Old Brimdale", "The Orchwick"];
+        let mut id = 0;
+        for (at, (_, category)) in kinds.iter().enumerate() {
+            for near in 1..=8 {
+                id += 1;
+                let point = [f64::from(near) * 0.001, 0.0];
+                let record = poi(id, &format!("Plain {at} {near}"), category, point);
+                writer.add(&record.into(), None).expect("a plain place");
+            }
+            for name in names {
+                id += 1;
+                let name = format!("{name} {at}x");
+                let record = poi(id, &name, category, [0.04, 0.01]);
+                writer.add(&record.into(), None).expect("a named place");
+            }
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("name-before-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (at, (kind, _)) in kinds.iter().enumerate() {
+            for name in names {
+                let name = format!("{name} {at}x");
+                for query in [
+                    name.clone(),
+                    format!("{name} {kind}"),
+                    format!("{kind} {name}"),
+                    format!("{name} near me"),
+                    format!("{name} opening hours"),
+                    format!("{name} {kind} near me"),
+                ] {
+                    let params =
+                        serde_urlencoded::to_string([("q", query.as_str()), ("focus", "0,0")])
+                            .expect("query");
+                    let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+                    let first = answer["features"][0]["properties"]["name"].as_str();
+                    assert_eq!(first, Some(name.as_str()), "{query}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kind_beside_an_area_or_a_street_is_near_it_and_a_name_there_leads() {
+        use crate::record::{PlaceLayer, Record};
+
+        let pack = TempDir::new("beside-an-area-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, layer, kind, at) in [
+            (1, "Springfield", PlaceLayer::Locality, "city", [0.0, 0.4]),
+            (
+                2,
+                "De Quill",
+                PlaceLayer::Neighbourhood,
+                "suburb",
+                [0.05, 0.0],
+            ),
+        ] {
+            let area = crate::http::test_records::place(id, name, kind, at);
+            writer
+                .add(&Record::Place(layer, area), None)
+                .expect("an area");
+        }
+        for (id, number) in [(3, "1"), (4, "3")] {
+            let address = crate::http::test_records::address(number, "Kestrelstraat");
+            let house = crate::http::test_records::house(id, [0.09, 0.0], address);
+            writer
+                .add(&Record::Address(house), None)
+                .expect("a house on the street");
+        }
+        for (id, name, category, at) in [
+            (10, "Alpha", "amenity:restaurant", [0.001, 0.0]),
+            (11, "Beta", "amenity:restaurant", [0.052, 0.0]),
+            (12, "Gamma", "amenity:restaurant", [0.091, 0.0]),
+            (13, "Market De Quill", "shop:supermarket", [0.051, 0.0]),
+            (14, "McQuill's", "amenity:fast_food", [0.002, 0.0]),
+            (15, "McQuill's", "amenity:fast_food", [0.0, 0.41]),
+            (16, "Delta", "amenity:fast_food", [0.0, 0.401]),
+            (17, "Hotel d'Orangerie", "tourism:hotel", [0.0, 0.405]),
+            (18, "Epsilon", "shop:bakery", [0.0, 0.402]),
+            (19, "Zeta", "amenity:hospital", [0.003, 0.0]),
+            (20, "Weel-Bethesda Hospital", "amenity:hospital", [1.2, 0.0]),
+            (21, "Eta", "shop:hairdresser", [0.001, 0.001]),
+            (22, "Peels Haarmode", "shop:hairdresser", [0.02, 0.0]),
+            (23, "Twintig", "amenity:restaurant", [0.8, 0.0]),
+            (24, "De Boerenschuur", "amenity:restaurant", [1.1, 0.0]),
+            (25, "Theta", "amenity:boat_rental", [0.02, 0.01]),
+            (26, "Public", "amenity:parking", [0.001, 0.001]),
+            (27, "Iota", "leisure:swimming_pool", [0.03, 0.0]),
+        ] {
+            let mut record = poi(id, name, category, at);
+            record.brand = (name == "McQuill's").then(|| crate::record::Brand {
+                name: name.to_string(),
+                wikidata: None,
+            });
+            if at[1] >= 0.4 {
+                record.address = Some(crate::record::AddressComponents {
+                    locality: Some("Springfield".to_string()),
+                    ..crate::http::test_records::address("1", "Main Street")
+                });
+            }
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("beside-an-area-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, id) in [
+            ("restaurants", 10),
+            ("restaurants de quill", 11),
+            ("restaurants in de quill", 11),
+            ("restaurants kestrelstraat", 12),
+            ("restaurants near kestrelstraat", 12),
+            ("mcquills", 14),
+            ("mcquills springfield", 15),
+            ("mcquills in springfield", 15),
+            ("mcquill's springfield", 15),
+            ("springfield orangerie", 17),
+            ("orangerie springfield", 17),
+            ("bethesda hospital", 20),
+            ("hospital bethesda", 20),
+            ("peels hairdresser", 22),
+            ("hairdresser peels", 22),
+            ("public swimming pools", 27),
+            ("restaurant twintig", 23),
+            ("twintig restaurant", 23),
+            ("boerenschuur", 24),
+            ("de boerenschuur", 24),
+        ] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            let is_named = !matches!(id, 10 | 11 | 12 | 27);
+            let endpoint = if is_named { "autocomplete" } else { "places" };
+            let answer = get_ok(&router, &format!("/{endpoint}?{params}")).await;
+            let first = answer["features"][0]["properties"]["id"].as_str();
+            let id = format!("osm:node:{id}");
+            assert_eq!(first, Some(id.as_str()), "{endpoint} {query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_asked_for_near_a_landmark_or_a_street_stands_near_it() {
+        use crate::record::{ObjectType, Record, RoadClass, StreetRecord};
+
+        const LANDMARKS: [(&str, &str); 6] = [
+            ("Zanten Tower", "tourism:attraction"),
+            ("Farrow Station", "railway:station"),
+            ("Brimdale Museum", "tourism:museum"),
+            ("Vosmaer Stadion", "leisure:stadium"),
+            ("Башня Жемчуг", "tourism:attraction"),
+            ("Πύργος Ζάντεν", "tourism:attraction"),
+        ];
+        const STREET: &str = "Kestrelstraat";
+        const LONG: &str = "Sons of the Quillby Larder";
+        const AWAY: f64 = 0.03;
+        let pack = TempDir::new("beside-a-landmark-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let mut ids = 1..;
+        let mut add = |name: &str, category: &str, at: [f64; 2]| {
+            let mut record = poi(ids.next().expect("an id"), name, category, at);
+            let brand = match category {
+                "amenity:fast_food" | "shop:deli" => Some(name),
+                "amenity:bicycle_rental" => Some("Quill Bikes"),
+                _ => None,
+            };
+            record.brand = brand.map(|brand| crate::record::Brand {
+                name: brand.to_string(),
+                wikidata: None,
+            });
+            if LANDMARKS.contains(&(name, category)) {
+                record.prominence = KNOWN;
+            }
+            writer.add(&record.into(), None).expect("a place");
+        };
+        let scenes = (0..).map(f64::from).zip(LANDMARKS);
+        let scenes = scenes
+            .map(|(east, (name, category))| (name, category, [east, 10.0]))
+            .collect::<Vec<_>>();
+        for (name, category, [lon, lat]) in &scenes {
+            add(name, category, [lon + AWAY, *lat]);
+            for (step, category) in ["highway:bus_stop", "shop:ticket", "amenity:bicycle_rental"]
+                .into_iter()
+                .enumerate()
+            {
+                add(
+                    name,
+                    category,
+                    [lon + AWAY, lat + 0.0001 * (step + 1) as f64],
+                );
+            }
+            for (spot, at) in [("here", *lon), ("there", lon + AWAY)] {
+                for (kind, category) in [
+                    ("Hotel", "tourism:hotel"),
+                    ("Diner", "amenity:restaurant"),
+                    ("Quillby", "amenity:fast_food"),
+                    (LONG, "shop:deli"),
+                ] {
+                    let name = if kind.contains("Quillby") {
+                        kind.to_string()
+                    } else {
+                        format!("{kind} {spot}")
+                    };
+                    add(&name, category, [at + 0.0005, *lat]);
+                }
+            }
+        }
+        for (name, category, at) in [
+            ("Hotel here", "tourism:hotel", [50.0, 10.0005]),
+            ("Hotel there", "tourism:hotel", [50.0 + AWAY, 10.0005]),
+        ] {
+            add(name, category, at);
+        }
+        let around_the_corner = vec![
+            vec![50.0 - AWAY, 10.0 - AWAY].into(),
+            vec![50.0 + AWAY, 10.0 - AWAY].into(),
+            vec![50.0 + AWAY, 10.0 + AWAY].into(),
+        ];
+        let street = StreetRecord {
+            other_ways: Default::default(),
+            language_names: Vec::new(),
+            road_class: RoadClass::Residential,
+            alt_names: Vec::new(),
+            locality: None,
+            name: STREET.to_string(),
+            geometry: geojson::Geometry::new(geojson::GeometryValue::LineString {
+                coordinates: around_the_corner,
+            }),
+            representative_point: [50.0 + AWAY, 10.0],
+            source: SourceProvenance::osm(ObjectType::Way, 9_000),
+        };
+        writer.add(&Record::Street(street), None).expect("a street");
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("beside-a-landmark-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        let first_of = async |path: &str, query: String, [lon, lat]: [f64; 2]| {
+            let focus = format!("{lon},{lat}");
+            let params = [("q", query.as_str()), ("focus", focus.as_str())];
+            let params = serde_urlencoded::to_string(params).expect("query");
+            let answer = get_ok(&router, &format!("{path}?{params}")).await;
+            let place = &answer["features"][0];
+            let east = place["geometry"]["coordinates"][0].as_f64();
+            let name = place["properties"]["name"].as_str();
+            let name = name.unwrap_or_default().to_string();
+            (name, east.map(|east| east - lon))
+        };
+        let first = async |query: String, at| first_of("/places", query, at).await;
+        for (landmark, _, at) in scenes {
+            for (asked, name) in [
+                ("hotel near", "Hotel there"),
+                ("restaurants near", "Diner there"),
+                ("hotel nahe", "Hotel there"),
+                ("restaurant près de", "Diner there"),
+                ("hotel cerca de", "Hotel there"),
+                ("quillby near", "Quillby"),
+                ("sons of the quillby larder near", LONG),
+                ("hotel", "Hotel there"),
+                ("restaurants", "Diner there"),
+            ] {
+                let query = format!("{asked} {landmark}");
+                let (found, east) = first(query.clone(), at).await;
+                assert_eq!(found, name, "{query}");
+                assert!(
+                    east.is_some_and(|east| east > AWAY / 2.0),
+                    "{query} {east:?}"
+                );
+                let is_a_chain = asked.contains("quillby");
+                let suggested = if is_a_chain { name } else { landmark };
+                let (found, _) = first_of("/autocomplete", query.clone(), at).await;
+                assert_eq!(found, suggested, "{query}");
+            }
+            assert_eq!(first(landmark.to_string(), at).await.0, landmark);
+        }
+        for query in ["hotel near kestrelstraat", "hotel kestrelstraat"] {
+            assert_eq!(
+                first(query.to_string(), [50.0, 10.0]).await.0,
+                "Hotel there"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_nearest_branch_of_a_chain_comes_first() {
+        let pack = TempDir::new("branches-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, east) in (1..).zip([0.09, 0.02, 0.07, 0.03, 0.05]) {
+            let record = poi(id, "Quillmart", "shop:supermarket", [east, 0.0]);
+            writer.add(&record.into(), None).expect("a branch");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("branches-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for focus in ["0,0", "0.1,0", "0.06,0"] {
+            let from = focus.split_once(',').expect("focus").0;
+            let from = from.parse::<f64>().expect("longitude");
+            for query in [
+                "quillmart",
+                "quillmart near me",
+                "quillmart supermarket",
+                "quillma",
+            ] {
+                let params =
+                    serde_urlencoded::to_string([("q", query), ("focus", focus)]).expect("query");
+                let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+                let away = answer["features"].as_array().expect("features").iter();
+                let away = away
+                    .map(|place| {
+                        let east = place["geometry"]["coordinates"][0].as_f64();
+                        (east.expect("longitude") - from).abs()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(away.len() > 1, "{query} {focus}: {away:?}");
+                assert!(away.is_sorted(), "{query} {focus}: {away:?}");
+            }
+        }
+    }
+
+    const KNOWN: crate::record::Prominence = crate::record::Prominence {
+        importance: 1,
+        linked: true,
+        languages: 1,
+    };
+
+    #[tokio::test]
+    async fn a_name_beside_its_kind_leads_whatever_else_is_near() {
+        let pack = TempDir::new("name-beside-kind-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category, at) in [
+            (1, "Quill East", "railway:station", [0.001, 0.0]),
+            (2, "Farrow", "railway:station", [0.05, 0.0]),
+            (3, "Lake", "railway:station", [0.06, 0.0]),
+            (4, "Lake", "amenity:restaurant", [0.002, 0.0]),
+            (5, "Orchwick", "shop:bakery", [0.01, 0.0]),
+            (6, "Orchwick", "office:company", [0.03, 0.0]),
+            (7, "Plain Offices", "office:company", [0.001, 0.001]),
+            (8, "The Brimdale", "amenity:restaurant", [0.001, 0.002]),
+            (9, "Brimdale Bagels", "amenity:restaurant", [0.004, 0.0]),
+            (
+                10,
+                "Le Vosmaer g\u{e9}n\u{e9}ral",
+                "amenity:bar",
+                [0.02, 0.0],
+            ),
+            (11, "Plain Rings", "shop:jewelry", [0.001, 0.003]),
+            (12, "Zanten Armory", "tourism:museum", [0.01, 0.01]),
+            (13, "Hair Cuttery", "shop:hairdresser", [0.03, 0.01]),
+            (14, "Plain Cuts", "shop:hairdresser", [0.001, 0.004]),
+            (15, "Bakeries", "amenity:restaurant", [0.03, 0.02]),
+            (19, "Plain Foods", "shop:supermarket", [0.002, 0.004]),
+            (16, "Supermarkets", "shop:supermarket", [0.03, 0.03]),
+        ] {
+            let mut record = poi(id, name, category, at);
+            if id == 3 {
+                record.prominence = KNOWN;
+            }
+            record.brand = [5, 6, 13].contains(&id).then(|| crate::record::Brand {
+                name: name.to_string(),
+                wikidata: None,
+            });
+            writer.add(&record.into(), None).expect("a place");
+        }
+        let district = crate::record::PlaceRecord {
+            alt_names: Vec::new(),
+            name: "Barns".to_string(),
+            place_type: "suburb".to_string(),
+            geometry: point_geometry(0.04, 0.04),
+            source: SourceProvenance::osm(crate::record::ObjectType::Node, 17),
+            prominence: crate::record::Prominence::default(),
+            wikidata: None,
+        };
+        let neighbourhood = crate::record::PlaceLayer::Neighbourhood;
+        writer
+            .add(&crate::record::Record::Place(neighbourhood, district), None)
+            .expect("a district");
+        writer
+            .add(
+                &poi(18, "Plain Barn", "building:barn", [0.001, 0.005]).into(),
+                None,
+            )
+            .expect("a barn");
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("name-beside-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, first) in [
+            ("train station farrow", vec!["Farrow"]),
+            ("farrow train station", vec!["Farrow"]),
+            ("train station lake", vec!["Lake"]),
+            ("orchwick office", vec!["Orchwick", "Orchwick"]),
+            ("brimdale bagels restaurant", vec!["Brimdale Bagels"]),
+            ("vosmaer ge", vec!["Le Vosmaer g\u{e9}n\u{e9}ral"]),
+            ("zanten armoury near me", vec!["Zanten Armory"]),
+            ("hair cuttery", vec!["Hair Cuttery", "Plain Cuts"]),
+            ("hair cuttery near me", vec!["Hair Cuttery", "Plain Cuts"]),
+            ("bakeries", vec!["Bakeries", "Orchwick"]),
+            ("bakery", vec!["Orchwick"]),
+            ("supermarkets near me", vec!["Plain Foods"]),
+            ("barns", vec!["Barns"]),
+        ] {
+            let params = [("q", query), ("focus", "0,0"), ("lang", "en")];
+            let params = serde_urlencoded::to_string(params).expect("query");
+            for endpoint in ["places", "autocomplete"] {
+                let answer = get_ok(&router, &format!("/{endpoint}?{params}")).await;
+                let names = answer["features"].as_array().expect("features").iter();
+                let names = names.map(|place| place["properties"]["name"].as_str());
+                let names = names.take(first.len()).flatten().collect::<Vec<_>>();
+                if endpoint == "places" {
+                    assert!(
+                        query == "vosmaer ge" || names == first,
+                        "{query}: {names:?}"
+                    );
+                } else if !["bakery", "supermarkets near me"].contains(&query) {
+                    assert_eq!(names[0], first[0], "{query}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_place_comes_before_the_stop_or_the_dock_that_carries_its_name() {
+        let pack = TempDir::new("stops-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category, at) in [
+            (1, "Farrow Park", "highway:bus_stop", [0.01, 0.0]),
+            (
+                2,
+                "Botany - Farrow Park",
+                "amenity:bicycle_rental",
+                [0.011, 0.0],
+            ),
+            (3, "Farrow Park", "leisure:park", [0.012, 0.0]),
+            (4, "Quillby", "highway:bus_stop", [0.01, 0.01]),
+            (5, "Quillby", "shop:bakery", [0.09, 0.0]),
+            (6, "Orchwick Tower", "highway:bus_stop", [0.02, 0.0]),
+            (
+                7,
+                "Tower of the Orchwick",
+                "tourism:attraction",
+                [0.021, 0.0],
+            ),
+        ] {
+            let mut record = poi(id, name, category, at);
+            if id == 7 {
+                record.prominence = KNOWN;
+            }
+            writer.add(&record.into(), None).expect("a place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("stops-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, first) in [
+            ("farrow park", "leisure:park"),
+            ("quillby", "highway:bus_stop"),
+            ("orchwick tower", "tourism:attraction"),
+        ] {
+            let params = serde_urlencoded::to_string([("q", query), ("focus", "0,0")]);
+            let params = params.expect("query");
+            let answer = get_ok(&router, &format!("/autocomplete?{params}")).await;
+            let place = &answer["features"][0]["properties"];
+            assert_eq!(place["category"].as_str(), Some(first), "{query}: {place}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_of_two_letters_is_found_beside_words_that_say_how_or_what() {
+        let pack = TempDir::new("two-letters-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for (id, name, category) in [
+            (1, "H&M", "shop:clothes"),
+            (2, "Q8", "amenity:fuel"),
+            (3, "Alpha", "shop:clothes"),
+            (4, "Beta", "amenity:fuel"),
+            (5, "M. H. Gamma", "shop:clothes"),
+            (6, "C&A", "shop:clothes"),
+            (7, "De Quill", "shop:clothes"),
+            (8, "Farquill", "shop:furniture"),
+        ] {
+            let at = match id {
+                1 | 2 | 6 | 7 => [0.01, 0.0],
+                8 => [2.0, 0.0],
+                _ => [0.001, 0.0],
+            };
+            let mut record = poi(id, name, category, at);
+            record.brand = [1, 2, 6, 7, 8].contains(&id).then(|| crate::record::Brand {
+                name: name.to_string(),
+                wikidata: None,
+            });
+            writer.add(&record.into(), None).expect("place");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("two-letters-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+        for (query, expected) in [
+            ("h&m", "H&M"),
+            ("h&m near me", "H&M"),
+            ("nearest h&m", "H&M"),
+            ("h&m clothes shop", "H&M"),
+            ("nearest c&a", "C&A"),
+            ("h and m", "H&M"),
+            ("h and m near me", "H&M"),
+            ("h and m clothes shop", "H&M"),
+            ("c&a near me", "C&A"),
+            ("c&a clothes shop", "C&A"),
+            ("de quill clothes shop", "De Quill"),
+            ("de quill clothes shop near me", "De Quill"),
+            ("nearest farquill", "Farquill"),
+            ("farquill near me", "Farquill"),
+            ("q8", "Q8"),
+            ("q8 near me", "Q8"),
+            ("q8 petrol station", "Q8"),
+        ] {
+            let params =
+                serde_urlencoded::to_string([("q", query), ("focus", "0,0")]).expect("query");
+            for layer in ["", "&layer=poi"] {
+                if layer.is_empty() || !query.contains(' ') {
+                    let answer = get_ok(&router, &format!("/autocomplete?{params}{layer}")).await;
+                    let first = answer["features"][0]["properties"]["name"].as_str();
+                    assert_eq!(first, Some(expected), "{query}{layer}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_two_letter_kind_word_finds_its_kind() {
         let pack = TempDir::new("short-kind-pack");
         let mut writer = PackFixture::create(&pack).expect("writer");
@@ -6804,11 +10998,7 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("short-kind-jobs");
         let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
 
-        let answer = get_ok(
-            &router,
-            "/autocomplete?q=%E7%A9%BA%E6%B8%AF&focus=139.7,35.6",
-        )
-        .await;
+        let answer = get_ok(&router, "/places?q=%E7%A9%BA%E6%B8%AF&focus=139.7,35.6").await;
         assert_eq!(answer["features"][0]["properties"]["name"], "Haneda");
     }
 
@@ -6840,12 +11030,13 @@ pub(crate) mod router_tests {
                 "Lamplight Market",
             ),
             ("/autocomplete?q=tori&focus=-79.0,53.0", "Torino"),
+            ("/autocomplete?q=tori&focus=-79.0,53.0&lang=fi", "Torino"),
             (
-                "/autocomplete?q=tori&focus=-79.0,53.0&lang=fi",
+                "/places?q=tori&focus=-79.0,53.0&lang=fi",
                 "Lamplight Market",
             ),
             (
-                "/autocomplete?q=tori&focus=-79.0,53.0&lang=FI",
+                "/places?q=tori&focus=-79.0,53.0&lang=FI",
                 "Lamplight Market",
             ),
         ] {

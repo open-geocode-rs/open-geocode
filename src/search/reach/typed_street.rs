@@ -147,6 +147,44 @@ impl TextSearcher {
         Ok(())
     }
 
+    pub(crate) fn seat_typed_name_before_houses(
+        &self,
+        query: &str,
+        hits: &mut [TextSearchHit],
+    ) -> Result<()> {
+        let is_house = |hit: &TextSearchHit| hit.features.number == Some(true);
+        let Some(house) = hits.first().filter(|hit| is_house(hit)) else {
+            return Ok(());
+        };
+        let key = search_key(query.trim()).unwrap_or_default();
+        let words = autocomplete_query_tokens(&key);
+        let address = &house.record.address;
+        let mut street = words.clone();
+        if let Some(number) = address.housenumber.as_deref().and_then(search_key)
+            && let Some(at) = street.iter().position(|word| *word == number)
+        {
+            street.remove(at);
+        }
+        let named = address.street.as_deref().and_then(search_key);
+        let is_typed_out = named.is_some_and(|named| {
+            TypedName::of(street).calls(&named, |word| self.is_direction(word)) > Called::Begun
+        });
+        if is_typed_out {
+            return Ok(());
+        }
+        let typed = TypedName::of(words);
+        let mut seat = 0;
+        for at in 0..hits.len() {
+            if hits[at].record.layer == Layer::Poi.as_str()
+                && self.called(&typed, &hits[at])? == Called::AsTyped
+            {
+                hits[seat..=at].rotate_right(1);
+                seat += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn is_direction(&self, word: &str) -> bool {
         self.tagger.dictionaries().is_direction(word)
     }

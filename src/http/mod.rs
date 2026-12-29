@@ -1,6 +1,7 @@
 pub(crate) mod admission;
 pub(crate) mod batch;
 pub(crate) mod bounds;
+pub(crate) mod chains;
 pub(crate) mod health;
 pub(crate) mod house;
 pub(crate) mod jobs;

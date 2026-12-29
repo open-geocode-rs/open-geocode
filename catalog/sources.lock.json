@@ -1,4 +1,11 @@
 {
+  "cldr-and": {
+    "version": "49.1.0",
+    "licence": "Unicode-3.0",
+    "fetched": "2026-12-25T18:00:10Z",
+    "snapshot": "upstream/cldr-and.json",
+    "sha256": "35efc148756c1fd82033839ccc6d76a959b97c6b871ecb59039915cd673ac6f6"
+  },
   "geofabrik": {
     "index": "https://download.geofabrik.de/index-v1-nogeom.json",
     "index_sha256": "4b511f02f869a1a5ecfd7d4455e1f2285a93beb4bb9bad6bc343acb4d103668f",
@@ -23,9 +30,9 @@
   },
   "id-tagging-schema-words": {
     "version": "7.3.0",
-    "fetched": "2026-11-14T05:20:54Z",
+    "fetched": "2026-12-25T01:16:01Z",
     "snapshot": "upstream/id-tagging-schema-words.json",
-    "sha256": "13743de8709fe65032c097064cd1146e341e46ece3f82632f5cc4c5a3605bcc7"
+    "sha256": "fc4faa3fb5fe0a3174b0c755be112d1913695f9e54a35fd6abf965c131a5af13"
   },
   "openaddresses": {
     "api": "https://batch.openaddresses.io/api/data",
@@ -42,6 +49,33 @@
     "snapshot": "upstream/organicmaps.json",
     "sha256": "45580f882e855f2a454e7b6418f74d1afb0083957d0941f1081f9f84f8162fa2"
   },
+  "organicmaps-cuisines": {
+    "repository": "https://github.com/organicmaps/organicmaps",
+    "commit": "9897ffaf05436322e61eb966e5e335feeafe0600",
+    "file": "data/strings/types_strings.txt",
+    "licence": "Apache-2.0",
+    "fetched": "2026-12-25T19:47:01Z",
+    "snapshot": "upstream/organicmaps-cuisines.json",
+    "sha256": "75e40d55e20a90ccd4ae09dfc8aff491517182ac8f0c595f3bb32a286aab44ac"
+  },
+  "organicmaps-strings": {
+    "repository": "https://github.com/organicmaps/organicmaps",
+    "commit": "9897ffaf05436322e61eb966e5e335feeafe0600",
+    "file": "data/strings/strings.txt",
+    "licence": "Apache-2.0",
+    "fetched": "2026-12-25T18:00:04Z",
+    "snapshot": "upstream/organicmaps-strings.json",
+    "sha256": "eadbe0dd10e55b267f2aec48f6803f2e6da15a967055a76a8e18ba851eab961d"
+  },
+  "organicmaps-types": {
+    "repository": "https://github.com/organicmaps/organicmaps",
+    "commit": "9897ffaf05436322e61eb966e5e335feeafe0600",
+    "file": "data/categories.txt",
+    "licence": "Apache-2.0",
+    "fetched": "2026-12-25T17:13:32Z",
+    "snapshot": "upstream/organicmaps-types.json",
+    "sha256": "c5609e194d6a904c38468fe5632f26343bda945c7205d4e80dbd49a62e57ff08"
+  },
   "overture": {
     "release": "2026-09-23.1",
     "bucket": "s3://overturemaps-us-west-2/release/2026-09-23.1/",
@@ -50,5 +84,12 @@
     "fetched": "2026-10-16T21:24:29Z",
     "snapshot": "upstream/overture.json",
     "sha256": "92a058c354983743ba47bc6d4ffb9a3fa9d06b4cf35155412e1abc23acbd9f3f"
+  },
+  "wikidata-endings": {
+    "dump": "20261223",
+    "licence": "CC0-1.0",
+    "fetched": "2026-12-26T00:29:37Z",
+    "snapshot": "upstream/wikidata-endings.json",
+    "sha256": "1c162052171d6e23a95de010ea6af4bd21878e5a0646e6f52add575a5da9188e"
   }
 }

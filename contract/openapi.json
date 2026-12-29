@@ -484,6 +484,13 @@
             "$ref": "#/components/schemas/ForwardGeocoding",
             "description": "The query, API version and the credits of the data sets the answer\ncomes from."
           },
+          "searches": {
+            "description": "Searches that the typed text may become: a chain first, then a kind of\nplace. `/autocomplete` offers them, a chain only when there is a `focus`\nor a `bbox` that reaches at most 50 km from its middle.",
+            "items": {
+              "$ref": "#/components/schemas/Search"
+            },
+            "type": "array"
+          },
           "type": {
             "$ref": "#/components/schemas/FeatureCollectionType"
           }
@@ -1301,6 +1308,31 @@
           "path",
           "steps",
           "other"
+        ],
+        "type": "string"
+      },
+      "Search": {
+        "description": "A search offered beside the results while it is typed.",
+        "properties": {
+          "text": {
+            "description": "The whole search, to send to `/places` as `q`.",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SearchType"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SearchType": {
+        "description": "What a search lists: the places of a `category`, such as pharmacies, or\nthe branches of a `chain`, such as Tim Hortons.",
+        "enum": [
+          "category",
+          "chain"
         ],
         "type": "string"
       },

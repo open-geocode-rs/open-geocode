@@ -116,7 +116,9 @@ PERFORMANCE OF THIS SOFTWARE.
 ========================================================================
 Organic Maps
 https://github.com/organicmaps/organicmaps
-Category groups and their translations (catalog/categories.json, from data/categories.txt)
+Category groups, category words and app texts, with their translations
+(catalog/categories.json, from data/categories.txt, data/strings/strings.txt
+and data/strings/types_strings.txt)
 ========================================================================
 
 Copyright 2020 My.com B.V. (Mail.Ru Group)
@@ -391,6 +393,7 @@ Unicode Character Database (Unihan) and Unicode CLDR
 https://www.unicode.org/
 Numeral values (src/parse/lattice/data/numerals.tsv)
 Latin-ASCII transform (src/parse/lattice/data/latin_ascii.tsv)
+Words for and, from the list patterns (catalog/categories.json)
 ========================================================================
 
 UNICODE LICENSE V3
@@ -452,3 +455,35 @@ catalog/licences.json.
 A Pack whose parser was trained on these lines names, in its
 parse/typed_queries section, each data set it took lines from and that
 data set's licence when available in the catalogue.
+
+========================================================================
+Wikidata lexemes
+https://www.wikidata.org/wiki/Wikidata:Lexicographical_data
+How plurals end in each language
+(catalog/upstream/wikidata-endings.json and catalog/categories.json)
+========================================================================
+
+The word forms are in the public domain under Creative Commons CC0 1.0
+Universal (https://creativecommons.org/publicdomain/zero/1.0/). The
+endings were learned from them; no word of theirs is in this repository.
+
+========================================================================
+What a text asks for
+(catalog/asks/asks.bin.zst, catalog/sought.tsv and catalog/asides.tsv)
+========================================================================
+
+The table of letter runs was taught on the training part of POISS
+(https://huggingface.co/datasets/amazon/poiss), available under the Apache
+License, Version 2.0, whose text is above. The phrases in
+catalog/sought.tsv and catalog/asides.tsv are those its searches hold,
+with how many do. No whole list of its searches is in this repository.
+
+Its authors ask to cite: Maritan et al., "POISS: A Large-Scale
+Multilingual Dataset for Point-of-Interest Search", EMNLP 2026
+(https://aclanthology.org/2026.emnlp-main.2497/).
+
+It was taught the names of towns and regions from Natural Earth, which is
+in the public domain (https://www.naturalearthdata.com/), and the names of
+streets from the addresses of Overture Maps, whose sources are named in
+licences.json, as texts that ask for no kind of place. No list of them is
+in this repository.

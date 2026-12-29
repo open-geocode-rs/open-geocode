@@ -110,6 +110,19 @@ const { features } = await og.autocomplete({
 });
 ```
 
+A chain, such as `Tim Hortons`, and a kind of place, such as `pharmacy`, come back in `searches` and not among the places.
+Show each as a row to pick, and look the picked one up with `og.places`.
+Its `type` is `chain` or `category`, so a chain can read "See locations".
+
+```typescript
+const focus = "-79.3832,43.6532";
+const { searches } = await og.autocomplete({ q: "pharm", focus });
+const [picked] = searches ?? [];
+if (picked) {
+  const { features } = await og.places({ q: picked.text, focus });
+}
+```
+
 ### Place search
 
 Find a landmark, shop or town by name with [`/places`](/docs/api/operations/places/).

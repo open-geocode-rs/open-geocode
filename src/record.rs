@@ -303,7 +303,14 @@ pub struct PoiDetails {
     pub opening_hours: Option<String>,
     pub extent: Option<Extent>,
     pub access: Vec<Entrance>,
-    pub cuisine: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+pub fn cuisines(tags: &[String]) -> Vec<String> {
+    tags.iter()
+        .filter_map(|tag| tag.strip_prefix("cuisine="))
+        .map(str::to_string)
+        .collect()
 }
 
 impl PoiDetails {
@@ -983,8 +990,10 @@ impl PlaceRecord {
     }
 }
 
+pub(crate) const ADMIN_LEVEL: &str = "admin_level:";
+
 pub fn place_rank(place_type: &str) -> Option<u8> {
-    if let Some(level) = place_type.strip_prefix("admin_level:") {
+    if let Some(level) = place_type.strip_prefix(ADMIN_LEVEL) {
         return level
             .parse::<u8>()
             .ok()
@@ -1056,10 +1065,10 @@ impl PoiRecord {
             .map_or(&[], |details| details.access.as_slice())
     }
 
-    pub fn cuisine(&self) -> &[String] {
+    pub fn tags(&self) -> &[String] {
         self.details
             .as_ref()
-            .map_or(&[], |details| details.cuisine.as_slice())
+            .map_or(&[], |details| details.tags.as_slice())
     }
 }
 

@@ -23,18 +23,22 @@ use super::{
     footprint::Footprint,
     interpolation::has_interpolation_tag,
     place::{emit_place_node, has_place_tag},
-    poi::{Drawn, PoiCandidate, count_left_out, emit_poi, is_place_key, is_poi, poi_tags},
+    poi::{
+        Drawn, PoiCandidate, count_left_out, emit_poi, is_place_key, is_poi, needs_no_name,
+        poi_tags,
+    },
     spill::{WayFeature, WayKind},
     street::{has_highway_tag, is_street, missing_street_name_issue, street_name, street_tags},
 };
 
-pub(crate) fn may_matter<'a>(keys: impl Iterator<Item = &'a str>) -> bool {
+pub(crate) fn may_matter<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     let (mut named, mut category) = (false, false);
-    for key in keys {
+    for (key, value) in tags {
         match key {
             "place" | "highway" | "boundary" => return true,
             "name" | "brand" => named = true,
             key if key.starts_with("addr:") => return true,
+            key if needs_no_name(key, value) => return true,
             key if is_place_key(key) => category = true,
             _ => {}
         }
@@ -70,7 +74,7 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
             Element::Way(way) => {
                 output.has_ways = true;
                 output.emitted.report.scanned.ways += 1;
-                if !may_matter(way.tags().map(|(key, _)| key)) {
+                if !may_matter(way.tags()) {
                     continue;
                 }
                 let tags = collect_clean_tags(way.tags());
@@ -90,7 +94,7 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
             }
             Element::Relation(relation) => {
                 output.emitted.report.scanned.relations += 1;
-                if !may_matter(relation.tags().map(|(key, _)| key)) {
+                if !may_matter(relation.tags()) {
                     continue;
                 }
                 scan_relation(&mut output, &relation, &collect_clean_tags(relation.tags()));
@@ -108,7 +112,7 @@ fn scan_occupied_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
     tags: impl Fn() -> I,
 ) {
     output.cells.insert(Footprint::cell(lon, lat));
-    if may_matter(tags().map(|(key, _)| key)) {
+    if may_matter(tags()) {
         scan_node(output, object_id, lat, lon, &collect_clean_tags(tags()));
     }
 }

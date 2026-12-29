@@ -180,7 +180,10 @@ fn write_pack(dir: &Path) {
                     access: Entrance::of_tag(Some("yes"), -79.00502, 43.00002)
                         .into_iter()
                         .collect(),
-                    cuisine: vec!["coffee_shop".to_string(), "sandwich".to_string()],
+                    tags: vec![
+                        "cuisine=coffee_shop".to_string(),
+                        "cuisine=sandwich".to_string(),
+                    ],
                 }
                 .kept(),
                 source: SourceProvenance::osm(ObjectType::Way, 11),
@@ -2692,6 +2695,21 @@ async fn geocode_shows_how_it_read_the_query() {
 async fn autosuggest_offers_category_and_chain_searches() {
     let pack = pack("query-items");
     let router = pack.router();
+    let (chain, jobs) = (TempDir::new("here-chain"), TempDir::new("here-chain-jobs"));
+    let mut writer = PackFixture::create(&chain).expect("writer");
+    for (id, lat) in [(1, 43.01), (2, 43.02)] {
+        let branch = PoiRecord {
+            brand: Some(crate::record::Brand {
+                name: "Queen Bakery".to_string(),
+                wikidata: None,
+            }),
+            ..poi(id, "Queen Bakery", "shop:bakery", [-79.0, lat])
+        };
+        writer.add(&branch.into(), None).expect("a branch");
+    }
+    writer.finish().expect("finish");
+    let of_two = AppState::open(&chain, &jobs, Limits::PATIENT).expect("open pack");
+    let of_two = build_router(of_two, None, None);
     let reply = get(
         &router,
         "/compat/here/v1/autosuggest?q=bake&at=43,-79&limit=5",
@@ -2713,11 +2731,10 @@ async fn autosuggest_offers_category_and_chain_searches() {
     );
     assert!(first["id"].as_str().is_some_and(|id| id.starts_with("og_")));
 
-    let chain = get(
-        &router,
-        "/compat/here/v1/autosuggest?q=Queen%20Bakery&at=43,-79",
-    )
-    .await;
+    let typed = "/compat/here/v1/autosuggest?q=Queen%20Bakery&at=43,-79";
+    let single = get(&router, typed).await;
+    assert!(!single.text().contains("chainQuery"), "{}", single.text());
+    let chain = get(&of_two, typed).await;
     let kinds = chain.json()["items"]
         .as_array()
         .expect("items")
@@ -2751,11 +2768,7 @@ async fn autosuggest_offers_category_and_chain_searches() {
         "{}",
         german.text()
     );
-    let chain = get(
-        &router,
-        "/compat/here/v1/autosuggest?q=Queen%20Bakery&at=43,-79&lang=de",
-    )
-    .await;
+    let chain = get(&of_two, &format!("{typed}&lang=de")).await;
     assert!(
         chain.json()["items"]
             .as_array()

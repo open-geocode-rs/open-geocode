@@ -31,12 +31,13 @@ impl Default for Budget {
     }
 }
 
+#[derive(Clone)]
 pub struct Request {
     #[cfg(test)]
     pub(super) judge_delay: Cell<Option<std::time::Duration>>,
     budget: Budget,
-    searches: Cell<usize>,
-    walked: Cell<u64>,
+    searches: Rc<Cell<usize>>,
+    walked: Rc<Cell<u64>>,
     reads_from: u64,
     pub(super) known: Rc<Known>,
 }
@@ -67,8 +68,8 @@ impl Request {
             #[cfg(test)]
             judge_delay: Cell::default(),
             budget,
-            searches: Cell::new(0),
-            walked: Cell::new(0),
+            searches: Rc::default(),
+            walked: Rc::default(),
             reads_from: crate::pack::record_store::reads(),
             known: Rc::default(),
         }

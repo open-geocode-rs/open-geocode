@@ -533,7 +533,7 @@ impl Estimator<'_> {
                 brand: None,
                 contact: None,
                 opening_hours: None,
-                cuisine: Vec::new(),
+                tags: Vec::new(),
                 bbox: None,
                 timezone: None,
                 street_postcode: None,

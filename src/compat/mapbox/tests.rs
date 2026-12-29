@@ -195,7 +195,7 @@ fn write_toronto(writer: &mut PackFixture) {
                         at_e7: [-790_050_000, 430_001_000],
                         kind: "yes".to_string(),
                     }],
-                    cuisine: Vec::new(),
+                    tags: Vec::new(),
                 }
                 .kept(),
                 ..poi(11, "Queen Cafe", "amenity:cafe", [-79.005, 43.0])

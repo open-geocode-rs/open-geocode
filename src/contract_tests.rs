@@ -855,7 +855,7 @@ fn write_pack(dir: &Path) {
                         at_e7: [-790_050_000, 429_999_200],
                         kind: "main".to_string(),
                     }],
-                    cuisine: vec!["coffee_shop".to_string()],
+                    tags: vec!["cuisine=coffee_shop".to_string()],
                 }
                 .kept(),
                 gers_aliases: Vec::new(),
