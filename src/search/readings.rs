@@ -188,6 +188,29 @@ pub(super) fn readings(
     query_text: &str,
     context: &[ContextPart],
     parses: Parses,
+    request: &Request,
+) -> Result<Readings> {
+    if !context.is_empty() || parses != Parses::All {
+        return read(queries, query_text, context, parses);
+    }
+    let key = (queries.places, query_text.to_owned());
+    if let Some(held) = request.known.readings.borrow().get(&key) {
+        return Ok(Readings::clone(held));
+    }
+    let made = Rc::new(read(queries, query_text, context, parses)?);
+    request
+        .known
+        .readings
+        .borrow_mut()
+        .insert(key, Rc::clone(&made));
+    Ok(Readings::clone(&made))
+}
+
+fn read(
+    queries: &queries::Queries<'_>,
+    query_text: &str,
+    context: &[ContextPart],
+    parses: Parses,
 ) -> Result<Readings> {
     let mut plans = Vec::<QueryPlan>::new();
     let mut scores = Vec::<f32>::new();
@@ -282,7 +305,7 @@ pub(super) fn readings(
         scores,
         pieces,
         nestings,
-        explanation,
+        explanation: explanation.map(Arc::new),
         text_count,
     })
 }
@@ -346,12 +369,13 @@ pub(super) enum Parses {
     AddressLine,
 }
 
+#[derive(Clone)]
 pub(super) struct Readings {
     pub(super) plans: Vec<QueryPlan>,
     pub(super) scores: Vec<f32>,
     pub(super) pieces: Vec<Vec<Tagged>>,
     pub(super) nestings: Vec<PlaceNesting>,
-    pub(super) explanation: Option<Explanation>,
+    pub(super) explanation: Option<Arc<Explanation>>,
     pub(super) text_count: usize,
 }
 
@@ -737,7 +761,7 @@ impl TextSearcher {
             let (number, read) = match form {
                 Form::Written(form) => {
                     let cleaned = clean_query(&form.text);
-                    let read = readings(&self.queries(), &cleaned, context, parses)?;
+                    let read = readings(&self.queries(), &cleaned, context, parses, request)?;
                     let count = read.text_count;
                     let mut read = read.into_readings();
                     read.truncate(count);

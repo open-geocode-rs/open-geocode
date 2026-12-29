@@ -13,7 +13,9 @@ pub(super) struct Queries<'a> {
     pub(super) near_words: &'a Memo<NearWords, Arc<[String]>>,
     pub(super) marker_words: &'a MarkerWords,
     pub(super) marked_numbers: &'a Memo<String, Arc<[String]>>,
-    pub(super) area_words: &'a Memo<RowIndex, Arc<[String]>>,
+    pub(super) area_words: &'a ReadMemo<RowIndex, Arc<[String]>>,
+    pub(super) own_names: &'a ReadMemo<RowIndex, Arc<[String]>>,
+    pub(super) postcode_weights: &'a ReadMemo<String, Arc<CountryWeights>>,
     pub(super) token_totals: &'a HashMap<Field, u64>,
     pub(super) place_table: &'a crate::pack::places::Reader,
 }
@@ -145,6 +147,13 @@ impl<'a> Queries<'a> {
                 .iter()
                 .flat_map(|name| name.split_whitespace().map(str::to_string))
                 .collect())
+        })
+    }
+
+    pub(super) fn own_names(&self, record_id: RowIndex) -> Result<Arc<[String]>> {
+        self.own_names.get_or(record_id, || {
+            let names = self.pack.records().names(record_id)?;
+            Ok(names.iter().filter_map(|name| search_key(name)).collect())
         })
     }
 
@@ -797,11 +806,17 @@ impl<'a> Queries<'a> {
         edits: Edits,
         corrected: Option<&str>,
     ) -> Result<Arc<[String]>> {
-        let dfa = match edits {
-            Edits::Whole(most) => automaton_builder(most).build_dfa(word),
-            Edits::Prefix(most) => automaton_builder(most).build_prefix_dfa(word),
+        let shared = match edits {
+            Edits::Whole(most) if allowed_edits(word) == Some(most) => typo_automaton(word),
+            _ => None,
         };
-        let dfa = &dfa;
+        let dfa = shared.unwrap_or_else(|| {
+            Rc::new(match edits {
+                Edits::Whole(most) => automaton_builder(most).build_dfa(word),
+                Edits::Prefix(most) => automaton_builder(most).build_prefix_dfa(word),
+            })
+        });
+        let dfa = dfa.as_ref();
         let prefix = first_chars(word);
         let written = self.doc_freq(searcher, &Term::from_field_text(field, word))?;
         let upper = utf8_prefix_end(prefix);
@@ -852,20 +867,25 @@ impl<'a> Queries<'a> {
         }
         let sought = number_runs(&number.text);
         let base = number.base.to_string();
-        let letters_end = utf8_prefix_end(&base);
-        let ranges = [
-            (
-                format!("{base} ").into_bytes(),
-                format!("{base}!").into_bytes(),
-            ),
-            (format!("{base}:").into_bytes(), letters_end),
-        ];
+        let mut starts = Vec::with_capacity(2);
+        if let Some(next) = sought.get(1) {
+            let first = next.chars().next().unwrap_or_default();
+            if first.is_ascii_digit() {
+                starts.push(format!("{base} {next}"));
+            } else {
+                starts.push(format!("{base} {first}"));
+                if first > ':' {
+                    starts.push(format!("{base}{first}"));
+                }
+            }
+        }
         let mut forms = NumberForms::of(&number.text);
         let searcher = self.reader.searcher();
         for segment in searcher.segment_readers() {
             let index = segment.inverted_index(self.fields.address_number)?;
-            for (from, to) in &ranges {
-                let mut terms = index.terms().range().ge(from).lt(to).into_stream()?;
+            for start in &starts {
+                let end = utf8_prefix_end(start);
+                let mut terms = index.terms().range().ge(start).lt(&end).into_stream()?;
                 while terms.advance() {
                     let Ok(term) = std::str::from_utf8(terms.key()) else {
                         continue;
@@ -1065,16 +1085,20 @@ impl<'a> Queries<'a> {
                     let Some(most) = allowed_edits(typed) else {
                         continue;
                     };
-                    let builder = automaton_builder(most);
-                    let dfa = builder.build_dfa(typed);
                     let mut terms =
                         self.near_terms(&searcher, field, typed, Edits::Whole(most), None)?;
-                    keep_fewest_edits(&mut terms, &dfa);
+                    if terms.len() > 1
+                        && let Some(dfa) = typo_automaton(typed)
+                    {
+                        keep_fewest_edits(&mut terms, &dfa);
+                    }
                     if terms.is_empty() && at == last && typing {
-                        let dfa = builder.build_prefix_dfa(typed);
                         terms =
                             self.near_terms(&searcher, field, typed, Edits::Prefix(most), None)?;
-                        keep_fewest_edits(&mut terms, &dfa);
+                        if terms.len() > 1 {
+                            let dfa = automaton_builder(most).build_prefix_dfa(typed);
+                            keep_fewest_edits(&mut terms, &dfa);
+                        }
                     }
                     if !terms.is_empty() {
                         near.insert((field, at), terms);

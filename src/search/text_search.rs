@@ -34,7 +34,7 @@ fn around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
 }
 
 pub(super) enum Retrieval<'a> {
-    Query(Depth),
+    Query,
     AddressLine(&'a [ContextPart]),
     Pool(&'a mut Vec<TextSearchHit>),
 }
@@ -67,16 +67,11 @@ impl TextSearcher {
         request: &Request,
     ) -> Result<Variants> {
         let (parses, context, structured) = match &retrieval {
-            Retrieval::Query(_) => (Parses::All, &[][..], self.structured.as_deref()),
+            Retrieval::Query => (Parses::All, &[][..], self.structured.as_deref()),
             Retrieval::AddressLine(parts) => (Parses::AddressLine, *parts, None),
             Retrieval::Pool(_) => (Parses::All, &[][..], None),
         };
-        let forms = match retrieval {
-            Retrieval::Query(Depth::Query) | Retrieval::AddressLine(_) => {
-                self.address_forms(query_text, filters.layer)?
-            }
-            _ => Vec::new(),
-        };
+        let formed_too = matches!(retrieval, Retrieval::Query | Retrieval::AddressLine(_));
         let mut accept = |offer: &Offered<'_>| {
             Ok(parses != Parses::AddressLine
                 || fields::row_keeps(offer.plan, offer.verdict, offer.hit))
@@ -84,7 +79,7 @@ impl TextSearcher {
         #[cfg(test)]
         PIPELINE_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         request.begin_pipeline();
-        let mut parsed_query = readings(&self.queries(), query_text, context, parses)?;
+        let mut parsed_query = readings(&self.queries(), query_text, context, parses, request)?;
         let text_count = parsed_query.text_count;
         let explanation = parsed_query.explanation.take();
         let mut readings = parsed_query.into_readings();
@@ -185,6 +180,11 @@ impl TextSearcher {
                 &mut pool,
             )?;
             pool.admit_waiting(&readings, waiting);
+            let forms = if formed_too {
+                self.address_forms(query_text, filters.layer)?
+            } else {
+                Vec::new()
+            };
             self.read_forms(
                 FormRequest {
                     query_text,
@@ -627,6 +627,7 @@ impl TextSearcher {
         #[cfg(test)]
         TEXT_SEARCHES.with(|searches| searches.set(searches.get() + 1));
         let pass = attempt.pass();
+        self.postcodes().areas(&stated.postcode)?;
         let ranking = plan_ranking(plan, query_words, focus, stated.postcode.clone());
         let areas = AreaWords {
             known: self.queries().known_area_words(plan.locality_words())?,
@@ -981,7 +982,14 @@ mod tests {
             pieces,
             nestings,
             ..
-        } = readings(&searcher.queries(), text, &[], Parses::All).expect("readings");
+        } = readings(
+            &searcher.queries(),
+            text,
+            &[],
+            Parses::All,
+            &searcher.request(),
+        )
+        .expect("readings");
         let readings = plans
             .into_iter()
             .zip(scores)
@@ -1061,7 +1069,14 @@ mod tests {
             pieces,
             nestings,
             ..
-        } = readings(&searcher.queries(), text, &[], Parses::All).expect("readings");
+        } = readings(
+            &searcher.queries(),
+            text,
+            &[],
+            Parses::All,
+            &searcher.request(),
+        )
+        .expect("readings");
         let readings = plans
             .into_iter()
             .zip(scores)

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::util::geo::nearest_lon_within;
+use crate::{record::place_rank, util::geo::nearest_lon_within};
 
 use super::*;
 
@@ -103,7 +103,8 @@ struct Keys {
     postcode: Standing,
     naming: Naming,
     placed_by: PlacedBy,
-    alone: usize,
+    renown: Option<Renown>,
+    size: u8,
 }
 
 impl Keys {
@@ -115,7 +116,8 @@ impl Keys {
         postcode: Standing::Own,
         naming: Naming::None,
         placed_by: PlacedBy::Whole,
-        alone: usize::MAX,
+        renown: None,
+        size: u8::MAX,
     };
 }
 
@@ -220,7 +222,7 @@ impl TextSearcher {
             match (&part.postcode, part.label) {
                 (Some(postcode), _) => stated.extend(
                     postcode
-                        .areas
+                        .known_areas()
                         .iter()
                         .filter_map(|area| area.points.first())
                         .map(|&point| (Some(point), Vec::new(), Some(at))),
@@ -308,7 +310,11 @@ impl TextSearcher {
                 }
             }
             let mut seen = HashSet::new();
-            for near in postcode.areas.iter().filter_map(|area| area.points.first()) {
+            for near in postcode
+                .known_areas()
+                .iter()
+                .filter_map(|area| area.points.first())
+            {
                 for asked in &street_keys {
                     for (hit, by_name) in on_street(asked, Some(*near), &[])? {
                         let Some(street) =
@@ -526,10 +532,8 @@ impl TextSearcher {
         let named = hits.iter().map(|hit| hit.record_id).collect();
         let postcode = match label {
             Label::Postcode => {
-                let mut postcode = QueryPostcode::of(words);
-                if !postcode.forms.is_empty() {
-                    postcode.areas = self.postcodes().postcode_areas(&postcode.exact)?;
-                }
+                let postcode = QueryPostcode::of(words).placed();
+                self.postcodes().areas(&postcode)?;
                 Some(postcode)
             }
             _ => None,
@@ -616,19 +620,18 @@ impl TextSearcher {
         let kind = Kind::of(layer);
         let part_free = kind.map_or_else(Vec::new, |kind| type_free(key, kind, dictionaries));
         let mut best = Naming::None;
-        let mut names = self.pack.records().names(record)?;
-        if layer == Layer::Postcode.as_str() {
-            names.push(self.pack.record_summary(record)?.name);
-        }
-        for name in names {
-            let Some(name) = search_key(&name) else {
-                continue;
-            };
+        let names = self.queries().own_names(record)?;
+        let postcode = if layer == Layer::Postcode.as_str() {
+            search_key(&self.pack.record_summary(record)?.name)
+        } else {
+            None
+        };
+        for name in names.iter().chain(&postcode) {
             if name == key {
                 return Ok(Naming::Whole);
             }
-            let free = kind.map_or_else(Vec::new, |kind| type_free(&name, kind, dictionaries));
-            let naming = if part_free.contains(&name) || free.iter().any(|free| free == key) {
+            let free = kind.map_or_else(Vec::new, |kind| type_free(name, kind, dictionaries));
+            let naming = if part_free.contains(name) || free.iter().any(|free| free == key) {
                 Naming::BarType
             } else if kind == Some(Kind::Street) && free.iter().any(|free| part_free.contains(free))
             {
@@ -772,9 +775,9 @@ impl TextSearcher {
                 .collect::<HashSet<_>>();
             let on_line = self.numbers_on_line(record, &names, &part.stating)?;
             if let Some(point) = densest(&on_line) {
-                let stretch = PostcodeArea::new(on_line, 0.0);
+                let stretch = PostcodeArea::new(on_line, Vec::new());
                 let outside = summary.point.is_some_and(|own| {
-                    stretch.distance_m(own.lon, own.lat) / stretch.reach_m
+                    stretch.distance_m(own.lon, own.lat) / stretch.spread_m
                         > POSTCODE_CONTRADICTING_REACHES
                 });
                 return Ok(PostcodeEvidence {
@@ -850,8 +853,9 @@ impl TextSearcher {
         if let (Some(point), Some([west, south, east, north])) =
             (hit.record.point.as_mut(), hit.record.bbox)
         {
-            let nearest = postcode
-                .areas
+            let nearest = self
+                .postcodes()
+                .areas(postcode)?
                 .iter()
                 .flat_map(|area| &area.points)
                 .map(|&[lon, lat]| {
@@ -885,10 +889,7 @@ impl TextSearcher {
 
     fn longer_name(&self, key: &str, area: RowIndex) -> Result<bool> {
         let words = key.split_whitespace().collect::<Vec<_>>();
-        for name in self.pack.records().names(area)? {
-            let Some(name) = search_key(&name) else {
-                continue;
-            };
+        for name in self.queries().own_names(area)?.iter() {
             let own = name.split_whitespace().collect::<Vec<_>>();
             if own.len() > words.len() && words.iter().all(|word| own.contains(word)) {
                 return Ok(true);
@@ -901,10 +902,7 @@ impl TextSearcher {
         let dictionaries = self.tagger.dictionaries();
         let street = Kind::of(&hit.record.layer) == Some(Kind::Street);
         let written = key.split_whitespace().collect::<HashSet<_>>();
-        for name in self.pack.records().names(hit.record_id)? {
-            let Some(name) = search_key(&name) else {
-                continue;
-            };
+        for name in self.queries().own_names(hit.record_id)?.iter() {
             if name.split_whitespace().all(|word| {
                 written.contains(word) || (street && removable_street_type(dictionaries, word))
             }) {
@@ -975,7 +973,8 @@ impl TextSearcher {
             postcode,
             naming,
             placed_by,
-            alone: usize::MAX,
+            renown: None,
+            size: u8::MAX,
         })
     }
 
@@ -983,9 +982,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         options: &TextSearchOptions,
-        depth: Depth,
         hits: &mut Vec<TextSearchHit>,
-        request: &Request,
     ) -> Result<Vec<bool>> {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
@@ -1029,10 +1026,6 @@ impl TextSearcher {
             keyed.push((self.keys(order, sought, &hit)?, at, hit));
         }
         keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
-        let shown = (effective_limit(options.limit) + 1).min(keyed.len());
-        let tied = keyed[..shown]
-            .windows(2)
-            .any(|pair| !pair[0].0.unnamed && pair[0].0 == pair[1].0);
         let locality_in_country = order.parts.len() == 2
             && order.parts[1 - sought].label == Label::Country
             && matches!(
@@ -1045,20 +1038,14 @@ impl TextSearcher {
                             Some(Layer::District | Layer::Region)
                         )
             );
-        if tied && order.parts.len() > 1 && !locality_in_country && depth == Depth::Query {
-            let bare = self.search_at(
-                &TextSearchOptions {
-                    query: order.parts[sought].key.clone(),
-                    ..options.clone()
-                },
-                Depth::Bare,
-                request,
-            )?;
+        if order.parts.len() > 1 && !locality_in_country {
+            let key = &order.parts[sought].key;
             for (keys, _, hit) in &mut keyed {
-                keys.alone = bare
-                    .iter()
-                    .position(|held| held.record_id == hit.record_id)
-                    .unwrap_or(usize::MAX);
+                if !keys.unnamed {
+                    let kind = self.pack.records().place_type(hit.record_id)?;
+                    keys.renown = Some(self.queries().renown(hit, key, options.focus)?);
+                    keys.size = kind.as_deref().and_then(place_rank).unwrap_or(u8::MAX);
+                }
             }
             keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
         }
@@ -1714,6 +1701,101 @@ mod tests {
         let bare = first(searcher(), "Merkholtz");
         assert!(bare.is_some());
         assert_eq!(first(searcher(), "Merkholtz, RI"), bare);
+    }
+
+    #[test]
+    fn records_every_key_leaves_equal_stand_by_nearness_fame_own_name_and_size() {
+        use crate::record::{ObjectType, PlaceLayer, Record, SourceProvenance};
+        use crate::search::test_corpus::{
+            chain, corpus, extend_context_names, place_record, tagged,
+        };
+
+        let best_first = [
+            ("city", 60, false),
+            ("town", 46, false),
+            ("town", 50, true),
+            ("town", 20, false),
+            ("village", 20, false),
+            ("hamlet", 0, false),
+        ];
+        let named = [
+            ("Neustadt", "Bayern"),
+            ("Bergen", "Limburg"),
+            ("Orléans", "Québec"),
+            ("Ивановка", "Татарстан"),
+            ("Ναύπακτος", "Κρήτη"),
+        ];
+        let at = |rank: usize| [10.0 + rank as f64, 45.0];
+        let dir = corpus("records-equal-by-every-key", |writer| {
+            let relation = |id| SourceProvenance::osm(ObjectType::Relation, id);
+            let mut areas = Vec::new();
+            for (turn, (name, area)) in named.into_iter().enumerate() {
+                let mut settle = |layer, record, context| {
+                    writer
+                        .add(&Record::Place(layer, record), context)
+                        .expect("place")
+                };
+                let first_id = 10 * (turn as i64 + 1);
+                let held = settle(
+                    PlaceLayer::Region,
+                    place_record(area, "admin_level:4", at(0), relation(turn as i64 + 1)),
+                    None,
+                );
+                areas.push((held, area));
+                let mut written = best_first.iter().enumerate().collect::<Vec<_>>();
+                written.rotate_left(turn + 1);
+                for (rank, &(kind, importance, by_other_name)) in written {
+                    let id = relation(first_id + rank as i64);
+                    let mut record = place_record(name, kind, at(rank), id);
+                    record.prominence.importance = importance;
+                    if by_other_name {
+                        record.alt_names = vec![record.name];
+                        record.name = "Qwyzdrul".to_string();
+                    }
+                    settle(
+                        PlaceLayer::Locality,
+                        record,
+                        chain(&[(PlaceLayer::Region, held)]),
+                    );
+                }
+            }
+            extend_context_names(writer, &mut Default::default(), areas);
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        for (turn, (name, area)) in named.into_iter().enumerate() {
+            let query = format!("{name}, {area}");
+            let pieces = tagged(&format!(
+                "{}/locality {}/region",
+                name.to_lowercase(),
+                area.to_lowercase()
+            ));
+            let ids = (0..best_first.len())
+                .map(|rank| format!("osm:relation:{}", 10 * (turn + 1) + rank))
+                .collect::<Vec<_>>();
+            let ordered = |focus| {
+                let request = super::Request::new(super::Budget::DEFAULT);
+                let order = searcher
+                    .name_order(&query, &pieces, &super::Filters::default(), focus, &request)
+                    .expect("order")
+                    .expect("names");
+                let options = TextSearchOptions {
+                    focus,
+                    ..TextSearchOptions::new(&query, 10)
+                };
+                let mut hits = order.found.iter().rev().cloned().collect::<Vec<_>>();
+                searcher
+                    .order_by_names(&order, &options, &mut hits)
+                    .expect("ordered");
+                hits.into_iter()
+                    .map(|hit| hit.record.id)
+                    .filter(|id| ids.contains(id))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ordered(None), ids, "{query}");
+            for (rank, id) in ids.iter().enumerate() {
+                assert_eq!(ordered(Some(at(rank))).first(), Some(id), "{query} {rank}");
+            }
+        }
     }
 
     #[test]

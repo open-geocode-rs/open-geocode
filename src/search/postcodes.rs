@@ -251,8 +251,8 @@ impl Postcodes<'_> {
             }
         };
         if let Some(point) = hit.record.point {
-            if !postcode.areas.is_empty() {
-                if let Some(placement) = postcode.placement(point.lon, point.lat) {
+            if !self.areas(postcode)?.is_empty() {
+                if let Some(placement) = self.placement(postcode, point.lon, point.lat)? {
                     return Ok(Some(placed(placement)));
                 }
             } else if self.unlike_postcode_near(point.lon, point.lat, postcode)? {
@@ -288,11 +288,58 @@ impl Postcodes<'_> {
     }
 
     pub(super) fn query_postcode(&self, plan: &QueryPlan) -> Result<QueryPostcode> {
-        let mut postcode = self.query_postcode_unplaced(plan)?;
-        if !postcode.forms.is_empty() {
-            postcode.areas = self.postcode_areas(&postcode.exact)?;
+        Ok(self.query_postcode_unplaced(plan)?.placed())
+    }
+
+    pub(super) fn areas<'p>(&self, postcode: &'p QueryPostcode) -> Result<&'p [PostcodeArea]> {
+        let Some(areas) = &postcode.areas else {
+            return Ok(&[]);
+        };
+        if let Some(areas) = areas.get() {
+            return Ok(areas);
         }
-        Ok(postcode)
+        let found = self.postcode_areas(&postcode.exact)?;
+        Ok(areas.get_or_init(|| found))
+    }
+
+    fn placement(&self, postcode: &QueryPostcode, lon: f64, lat: f64) -> Result<Option<bool>> {
+        let areas = self.areas(postcode)?;
+        let distances = areas
+            .iter()
+            .map(|area| area.distance_m(lon, lat))
+            .collect::<Vec<_>>();
+        if areas
+            .iter()
+            .zip(&distances)
+            .any(|(area, distance)| *distance <= area.spread_m)
+        {
+            return Ok(Some(true));
+        }
+        if areas.iter().zip(&distances).all(|(area, distance)| {
+            let farthest = area.spread_m.max(POSTCODE_AREA_REACH_LIMIT_M);
+            distance / farthest > POSTCODE_CONTRADICTING_REACHES
+        }) {
+            return Ok(Some(false));
+        }
+        let mut nearest = f64::INFINITY;
+        for (area, distance) in areas.iter().zip(distances) {
+            nearest = nearest.min(distance / self.reach_m(area)?);
+        }
+        Ok(if nearest <= 1.0 {
+            Some(true)
+        } else if nearest > POSTCODE_CONTRADICTING_REACHES {
+            Some(false)
+        } else {
+            None
+        })
+    }
+
+    fn reach_m(&self, area: &PostcodeArea) -> Result<f64> {
+        if let Some(reach) = area.reach_m.get() {
+            return Ok(*reach);
+        }
+        let reach = area.spread_m.max(self.nearest_other_postcode_m(area)?);
+        Ok(*area.reach_m.get_or_init(|| reach))
     }
 
     pub(super) fn query_postcode_unplaced(&self, plan: &QueryPlan) -> Result<QueryPostcode> {
@@ -354,43 +401,35 @@ impl Postcodes<'_> {
                 continue;
             }
             by_country.retain(|_, members| own || members.len() >= POSTCODE_AREA_MIN_NEIGHBOURS);
-            return self.postcode_areas_of(by_country);
+            return Ok(Self::postcode_areas_of(by_country));
         }
-        sparse.map_or(Ok(Vec::new()), |by_country| {
-            self.postcode_areas_of(by_country)
-        })
+        Ok(sparse.map_or_else(Vec::new, Self::postcode_areas_of))
     }
 
-    pub(super) fn postcode_areas_of(
-        &self,
+    fn postcode_areas_of(
         by_country: HashMap<Option<CountryCode>, Vec<(RowIndex, [f64; 2])>>,
-    ) -> Result<Vec<PostcodeArea>> {
+    ) -> Vec<PostcodeArea> {
         let mut areas = by_country.into_values().collect::<Vec<_>>();
         areas.sort_by_key(|members| members.iter().map(|(record, _)| *record).min());
         areas
             .into_iter()
             .map(|members| {
-                let neighbour_m = self.nearest_other_postcode_m(&members)?;
-                Ok(PostcodeArea::new(
-                    members.into_iter().map(|(_, point)| point).collect(),
-                    neighbour_m,
-                ))
+                let (members, points) = members.into_iter().unzip();
+                PostcodeArea::new(points, members)
             })
             .collect()
     }
 
-    pub(super) fn nearest_other_postcode_m(&self, members: &[(RowIndex, [f64; 2])]) -> Result<f64> {
+    fn nearest_other_postcode_m(&self, area: &PostcodeArea) -> Result<f64> {
         let mut nearest = POSTCODE_AREA_REACH_LIMIT_M;
-        for (_, [lon, lat]) in members {
+        for [lon, lat] in &area.points {
             let other = self
                 .spatial
-                .context_candidates(*lon, *lat, POSTCODE_AREA_REACH_LIMIT_M, POSTCODE_NEIGHBOURS)?
+                .context_candidates(*lon, *lat, nearest, POSTCODE_NEIGHBOURS)?
                 .into_iter()
                 .find(|candidate| {
                     candidate.layer == Layer::Postcode
-                        && !members
-                            .iter()
-                            .any(|(member, _)| *member == candidate.record_id)
+                        && !area.members.contains(&candidate.record_id)
                 });
             if let Some(other) = other {
                 nearest = nearest.min(other.distance_m);
@@ -424,27 +463,32 @@ impl Postcodes<'_> {
             if weights.terms.contains_key(term) {
                 continue;
             }
-            let mut covered = HashMap::<Option<CountryCode>, u64>::new();
-            for record_id in
-                self.postcode_records(std::slice::from_ref(term), POSTCODE_RECORD_LIMIT)?
-            {
-                if let Record::Postcode(record) = self.queries.pack.records().record(record_id)? {
-                    *covered.entry(record.country).or_default() += record.source.record_count;
-                }
-            }
-            let addresses = self.queries.pack.postcode_addresses();
-            let by_country = covered
-                .into_iter()
-                .map(|(country, covered)| {
-                    (
-                        country,
-                        PostcodeWeights::agreement(covered, addresses.of(country)),
-                    )
-                })
-                .collect();
+            let by_country = self
+                .queries
+                .postcode_weights
+                .get_or(term.clone(), || self.country_weights(term))?;
             weights.terms.insert(term.clone(), by_country);
         }
         Ok(weights)
+    }
+
+    fn country_weights(&self, term: &String) -> Result<Arc<CountryWeights>> {
+        let mut covered = HashMap::<Option<CountryCode>, u64>::new();
+        for record_id in self.postcode_records(std::slice::from_ref(term), POSTCODE_RECORD_LIMIT)? {
+            if let Record::Postcode(record) = self.queries.pack.records().record(record_id)? {
+                *covered.entry(record.country).or_default() += record.source.record_count;
+            }
+        }
+        let addresses = self.queries.pack.postcode_addresses();
+        Ok(covered
+            .into_iter()
+            .map(|(country, covered)| {
+                (
+                    country,
+                    PostcodeWeights::agreement(covered, addresses.of(country)),
+                )
+            })
+            .collect())
     }
 
     pub(super) fn postcode_records(&self, terms: &[String], limit: usize) -> Result<Vec<RowIndex>> {

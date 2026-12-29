@@ -344,7 +344,8 @@ fn benchmark_autocomplete_cases(
             layer,
             ..TextAutocompleteOptions::new(case.query.clone(), limit)
         };
-        let typed = searcher.typed_places(&options.query, &options.countries)?;
+        let request = searcher.request();
+        let typed = searcher.typed_places(&options.query, &options.countries, &request)?;
         product.autocomplete(&options, &typed)
     })
 }

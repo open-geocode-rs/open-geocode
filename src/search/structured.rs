@@ -218,6 +218,10 @@ impl Place {
     pub(crate) fn capped(&self) -> bool {
         self.cells.is_none()
     }
+
+    pub(crate) fn cell_count(&self) -> usize {
+        self.cells.as_ref().map_or(0, |cells| cells.len())
+    }
 }
 
 type Visit<'a> = dyn FnMut(&[u8], &[u8], u64) + 'a;

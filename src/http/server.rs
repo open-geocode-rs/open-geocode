@@ -36,7 +36,7 @@ use crate::{
     },
     ids::{self, Catalogue, RecordId},
     limits::Limits,
-    pack::Reader,
+    pack::{Reader, record_store::ReadMemo},
     record::Layer,
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
@@ -69,39 +69,12 @@ pub(crate) struct AppState {
     spec: Arc<str>,
     hook_hosts: Arc<[String]>,
     public_url: Option<Arc<str>>,
-    callers: Arc<CallerCache>,
+    callers: Arc<Callers>,
 }
 
-const CALLER_CACHE_ENTRIES: usize = 4_096;
+const REMEMBERED_CALLERS: usize = 4_096;
 
-#[derive(Default)]
-struct CallerCache(
-    std::sync::Mutex<std::collections::HashMap<(u64, u64), Arc<crate::search::Caller>>>,
-);
-
-impl CallerCache {
-    fn at(&self, state: &AppState, lon: f64, lat: f64) -> Result<Arc<crate::search::Caller>> {
-        let key = (lon.to_bits(), lat.to_bits());
-        if let Some(caller) = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-        {
-            return Ok(Arc::clone(caller));
-        }
-        let caller = Arc::new(caller_at(state, lon, lat)?);
-        let mut cache = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.len() >= CALLER_CACHE_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(key, Arc::clone(&caller));
-        Ok(caller)
-    }
-}
+type Callers = ReadMemo<(u64, u64), Arc<crate::search::Caller>>;
 
 impl AppState {
     pub(crate) fn open(path: &Path, jobs: &Path, limits: Limits) -> Result<Self> {
@@ -143,7 +116,7 @@ impl AppState {
             limits,
             hook_hosts: Arc::from([]),
             public_url: None,
-            callers: Arc::default(),
+            callers: Arc::new(Callers::holding(REMEMBERED_CALLERS)),
         })
     }
 
@@ -687,11 +660,13 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 .map_or(key.as_str(), |(subject, _)| subject);
             let food = categories::presets_for_word("food");
             let words = subject.split_whitespace().collect::<Vec<_>>();
-            let typed_places = state
-                .searcher
-                .typed_places(&options.query, &options.countries)?;
+            let lookup = state.places.request();
+            let typed_places =
+                state
+                    .searcher
+                    .typed_places(&options.query, &options.countries, &lookup)?;
             let limit = crate::search::effective_limit(options.limit);
-            if let Some((mut hits, bare)) = state.places.place_only(&options, false)?
+            if let Some((mut hits, bare)) = state.places.place_only(&options, false, &lookup)?
                 && (!bare || hits.len() >= limit)
             {
                 hits.truncate(limit);
@@ -701,7 +676,9 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 api::measure_from(&mut collection, focus);
                 return Ok(collection);
             }
-            let mut found = state.places.search(&options)?;
+            let mut found = state
+                .places
+                .search_within(&options, &lookup.for_a_lookup())?;
             typed_places.place(&mut found)?;
             for hit in found {
                 let asks_for_food = hit.record.category.as_deref().is_some_and(|category| {
@@ -717,7 +694,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 });
                 if hit.record.layer != Layer::Poi.as_str()
                     || asks_for_food
-                    || state.places.matches_poi_name(&hit, &key)?
+                    || state.places.matches_poi_name(&hit, &key, &lookup)?
                     || hit
                         .record
                         .address
@@ -746,7 +723,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             } else {
                 let said_here = || {
                     let caller = match as_typed.focus {
-                        Some([lon, lat]) => state.callers.at(state, lon, lat)?,
+                        Some([lon, lat]) => caller_at(state, lon, lat)?,
                         None => Arc::default(),
                     };
                     Ok(kind_said_here(
@@ -958,7 +935,7 @@ pub(crate) const AUTOCOMPLETE: batch::Lookup<
     route: "/autocomplete",
     prepare: |_, params| autocomplete_request(&params),
     place: |request| request.request.0.query.to_lowercase(),
-    answer: autocomplete_answer,
+    answer: |state, named| autocomplete_answer(state, &named),
 };
 
 fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteRequest, Problem> {
@@ -992,25 +969,33 @@ fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteReque
     })
 }
 
-fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<ForwardCollection> {
-    let (mut options, layer) = named.request;
+fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<ForwardCollection> {
+    let options = named.request.0.clone();
+    suggestions(state, options, named, &state.searcher.request())
+}
+
+fn suggestions(
+    state: &AppState,
+    mut options: TextAutocompleteOptions,
+    named: &AutocompleteRequest,
+    request: &crate::search::Request,
+) -> Result<ForwardCollection> {
+    let languages = &named.languages;
+    let layer = named.request.1;
     let focus = options.focus;
-    let languages = named.languages;
     let asked = effective_autocomplete_limit(options.limit);
     options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
-    let caller = match (focus, layer) {
-        (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => {
-            state.callers.at(state, lon, lat)?
-        }
-        _ => Arc::default(),
+    let caller = || match focus {
+        Some([lon, lat]) => caller_at(state, lon, lat),
+        None => Ok(Arc::default()),
     };
     let placed = match layer {
-        None => state.searcher.place_only(&options, true)?,
+        None => state.searcher.place_only(&options, true, request)?,
         Some(_) => None,
     };
     let typed = state
         .searcher
-        .typed_places(&options.query, &options.countries)?;
+        .typed_places(&options.query, &options.countries, request)?;
     let mut collection = if let Some((hits, false)) = placed {
         let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
         found.features.truncate(asked);
@@ -1025,7 +1010,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                         ..options.clone()
                     };
                     let hits = state.places.autocomplete_candidates(&options, &typed)?;
-                    prefer_poi_names(state, &options, limit, hits)?.0
+                    prefer_poi_names(state, &options, limit, hits, request)?.0
                 }
                 Some(Layer::Postcode) => {
                     let hits = state.searcher.postcode_reading(&options)?;
@@ -1037,18 +1022,25 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 }
                 Some(_) => {
                     let hits = state.searcher.autocomplete_candidates(&options, &typed)?;
-                    crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
+                    crate::search::rank_places(
+                        &state.searcher,
+                        &options,
+                        hits,
+                        &*caller()?,
+                        false,
+                        request,
+                    )?
                 }
                 None => {
                     let mut placed = state.searcher.postcode_reading(&options)?;
                     let postcode = !placed.is_empty();
                     if !postcode {
-                        placed = state.searcher.place_in_area(&options)?;
+                        placed = state.searcher.place_in_area(&options, request)?;
                     }
                     let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
                     if named.is_empty() {
-                        named = state.searcher.short_named(&options)?;
-                        named.extend(state.places.short_named(&options)?);
+                        named = state.searcher.short_named(&options, request)?;
+                        named.extend(state.places.short_named(&options, request)?);
                     }
                     let addressed = named
                         .first()
@@ -1056,8 +1048,14 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                     let ranked = if addressed {
                         named
                     } else {
-                        let said_here =
-                            || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                        let said_here = || {
+                            Ok(kind_said_here(
+                                state,
+                                &options.query,
+                                languages,
+                                &*caller()?,
+                            ))
+                        };
                         let (mut named, kind) = nearest_of_category(
                             state,
                             &options,
@@ -1067,14 +1065,15 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                             said_here,
                             &typed,
                         )?;
-                        let kind = if said_here()? { kind } else { 0 };
+                        let kind = if kind > 0 && said_here()? { kind } else { 0 };
                         let rest = named.split_off(kind);
                         let ranked = crate::search::rank_places(
                             &state.searcher,
                             &options,
                             rest,
-                            &caller,
+                            &*caller()?,
                             !placed.is_empty(),
+                            request,
                         )?;
                         for hit in ranked {
                             if !named.iter().any(|kept| kept.record_id == hit.record_id) {
@@ -1113,7 +1112,9 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             };
             typed.place(&mut hits)?;
             let mut hits = places_before_their_access_points(hits);
-            state.searcher.follow_stated(&options, &mut hits, limit)?;
+            state
+                .searcher
+                .follow_stated(&options, &mut hits, limit, request)?;
             typed.finish(&mut hits)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
             let held = found.features.len();
@@ -1140,7 +1141,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         &state.pack,
         state.searcher.spatial(),
         &mut collection,
-        &languages,
+        languages,
     )?;
     if languages.is_empty() {
         api::localize_to_query(&state.pack, &mut collection, &options.query);
@@ -1201,7 +1202,14 @@ fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSe
         .collect()
 }
 
-fn caller_at(state: &AppState, lon: f64, lat: f64) -> Result<crate::search::Caller> {
+fn caller_at(state: &AppState, lon: f64, lat: f64) -> Result<Arc<crate::search::Caller>> {
+    let place = (lon.to_bits(), lat.to_bits());
+    state
+        .callers
+        .get_or(place, || find_caller(state, lon, lat).map(Arc::new))
+}
+
+fn find_caller(state: &AppState, lon: f64, lat: f64) -> Result<crate::search::Caller> {
     let mut caller = crate::search::Caller::default();
     for layer in [None, Some(Layer::Neighbourhood), Some(Layer::Locality)] {
         let Some(found) = state
@@ -1280,7 +1288,15 @@ pub(crate) async fn of_categories(
     let collection = state
         .lookups
         .run(Class::Standard, move || {
-            let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
+            let hits = pois_of_categories(
+                &worker,
+                &categories,
+                around,
+                limit,
+                &countries,
+                bbox,
+                &worker.places.request(),
+            )?;
             let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
             api::measure_from(&mut collection, focus);
             api::localize_forward_with_streets(
@@ -1332,18 +1348,18 @@ fn nearest_of_category(
     said_here: impl FnOnce() -> Result<bool>,
     typed_places: &TypedPlaces<'_>,
 ) -> Result<(Vec<TextSearchHit>, usize)> {
-    let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
+    let (named, exact_poi) =
+        prefer_poi_names(state, options, limit, named, typed_places.request())?;
     let exact = categories::of_request(&options.query);
     let may_lead = long_enough_for_a_kind(&options.query)
         || exact.as_ref().is_some_and(|request| request.whole) && said_here()?;
     if !may_lead {
         return Ok((named, 0));
     }
-    let typo = |kind: &str| category_typo(kind);
     let (request, through_typo) = match exact {
         Some(request) => (request, false),
         None if !typos => return Ok((named, 0)),
-        None => match categories::of_request_with(&options.query, typo) {
+        None => match categories::of_request_with(&options.query, category_typo) {
             Some(request) => (
                 categories::Request {
                     whole: false,
@@ -1391,6 +1407,7 @@ fn nearest_of_category(
             limit,
             &options.countries,
             options.bbox,
+            typed_places.request(),
         )
     };
     let narrow = if request.whole {
@@ -1429,6 +1446,7 @@ fn prefer_poi_names(
     options: &TextAutocompleteOptions,
     limit: usize,
     mut hits: Vec<TextSearchHit>,
+    request: &crate::search::Request,
 ) -> Result<(Vec<TextSearchHit>, bool)> {
     let Some(key) = search_key(&options.query) else {
         return Ok((hits, false));
@@ -1468,7 +1486,7 @@ fn prefer_poi_names(
     }) {
         return Ok((hits, false));
     }
-    let mut qualified = state.places.qualified_pois(options)?;
+    let mut qualified = state.places.qualified_pois(options, request)?;
     if qualified.is_empty() {
         return Ok((hits, false));
     }
@@ -1489,6 +1507,7 @@ fn pois_of_categories(
     limit: usize,
     countries: &[String],
     bbox: Option<BoundingBox>,
+    request: &crate::search::Request,
 ) -> Result<Vec<TextSearchHit>> {
     let count = state.places.category_count(categories)?;
     if count == 0 {
@@ -1517,7 +1536,7 @@ fn pois_of_categories(
             .collect(),
         None => state
             .places
-            .of_categories(categories, focus, limit, countries, bbox),
+            .of_categories(categories, focus, limit, countries, bbox, request),
     }
 }
 
@@ -3077,6 +3096,257 @@ pub(crate) mod router_tests {
                 "London, WV, United States",
             ]
         );
+    }
+
+    struct Scene {
+        street: &'static str,
+        town: &'static str,
+        at: [f64; 2],
+    }
+
+    const LONGER_TOWN_OFF: f64 = 0.4;
+
+    fn write_scenes(writer: &mut PackFixture) -> Vec<Scene> {
+        use crate::pack::RowIndex;
+        use crate::record::{PlaceLayer, PlaceRecord, Record, RoadClass, StreetRecord};
+
+        let mut ids = 1..;
+        let mut add = |record: Record, town: Option<RowIndex>| {
+            let context = town.and_then(|town| within(&[(PlaceLayer::Locality, town)]));
+            writer.add(&record, context).expect("record")
+        };
+        [
+            ("Parklaan", "Groningen", "Midden-Groningen", "Gröningen"),
+            ("Station Road", "Mill", "Upper Mill", "Moulin"),
+            ("Rue du Moulin", "Orbe", "Orbe Village", "Urba"),
+            ("Storgata", "Ørsta", "Nedre Ørsta", "Oersta"),
+            ("Садовая улица", "Калуга", "Новая Калуга", "Kaluga"),
+            ("Ερμού", "Αθήνα", "Νέα Αθήνα", "Athens"),
+            ("Phố Huế", "Hà Nội", "Hà Nội Mới", "Hanoi"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(east, (street, town, longer_town, called_abroad))| {
+            let at = [east as f64 * 10.0, 20.0 + east as f64];
+            let mut id = || ids.next().expect("an id");
+            let road = |id, name: &str, [lon, lat]: [f64; 2]| {
+                Record::Street(StreetRecord {
+                    other_ways: Default::default(),
+                    language_names: Vec::new(),
+                    road_class: RoadClass::Residential,
+                    alt_names: Vec::new(),
+                    locality: None,
+                    name: name.to_string(),
+                    geometry: point_geometry(lon, lat),
+                    representative_point: [lon, lat],
+                    source: SourceProvenance::osm(ObjectType::Way, id),
+                })
+            };
+            for (name, off) in [(longer_town, LONGER_TOWN_OFF), (town, 0.0)] {
+                let middle = [at[0] + off, at[1]];
+                let mut settled = place(id(), name, "village", middle);
+                if name == town {
+                    settled = PlaceRecord {
+                        alt_names: vec![called_abroad.to_string()],
+                        ..settled
+                    };
+                }
+                let held = add(Record::Place(PlaceLayer::Locality, settled), None);
+                add(
+                    road(id(), street, [middle[0] + 0.001, middle[1]]),
+                    Some(held),
+                );
+                for prefix in ["Klein", "Groot"] {
+                    let beside = [middle[0] + 0.002, middle[1]];
+                    let farm = poi(id(), &format!("{prefix} {street}"), "place:farm", beside);
+                    add(Record::Poi(farm), Some(held));
+                }
+                let parking = poi(
+                    id(),
+                    "P1",
+                    "amenity:parking",
+                    [middle[0], middle[1] + 0.001],
+                );
+                add(Record::Poi(parking), Some(held));
+            }
+            for step in 1..=30 {
+                let stop_at = [at[0] - 0.1 - f64::from(step) * 0.01, at[1]];
+                add(
+                    Record::Poi(poi(id(), street, "highway:bus_stop", stop_at)),
+                    None,
+                );
+                let longer = format!("{called_abroad}straat");
+                add(
+                    Record::Poi(poi(id(), &longer, "highway:bus_stop", stop_at)),
+                    None,
+                );
+            }
+            Scene { street, town, at }
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_request_that_served_other_texts_answers_the_next_one_as_a_fresh_one_does() {
+        let dir = TempDir::new("autocomplete-one-request");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let scenes = write_scenes(&mut writer);
+        writer.finish().expect("finish");
+        let state = state_for(&pack, true);
+        let answer = |query: &str, focus, request: &crate::search::Request| {
+            let options = TextAutocompleteOptions {
+                focus,
+                ..TextAutocompleteOptions::new(query, 5)
+            };
+            let named = Named {
+                request: (options.clone(), None),
+                languages: api::Languages::default(),
+                lists_hierarchy: false,
+            };
+            let found = suggestions(&state, options, &named, request).expect("answer");
+            serde_json::to_string(&found).expect("json")
+        };
+        for Scene {
+            street, town, at, ..
+        } in scenes
+        {
+            let shared = state.searcher.request();
+            for text in [
+                format!("{street}, {town}"),
+                format!("{street} {town}"),
+                town.to_string(),
+                format!("parking, {town}"),
+                format!("parkng, {town}"),
+            ] {
+                let letters = text.chars().collect::<Vec<_>>();
+                for typed in [2, letters.len() / 2, letters.len() - 1, letters.len()] {
+                    let typed = letters[..typed].iter().collect::<String>();
+                    for focus in [None, Some(at)] {
+                        assert_eq!(
+                            answer(&typed, focus, &shared),
+                            answer(&typed, focus, &state.searcher.request()),
+                            "{typed:?} from {focus:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_for_places_has_a_limit_of_its_own() {
+        let dir = TempDir::new("places-own-limit");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        write_named_pois(&mut writer);
+        let scenes = write_scenes(&mut writer);
+        writer.finish().expect("finish");
+        let mut state = state_for(&pack, true);
+        let usual = state.clone();
+        let small = crate::search::Budget {
+            walked: 1,
+            ..Default::default()
+        };
+        state.places = Arc::new(TextSearcher::clone(&state.places).with_budget(small));
+        let streets = scenes.iter().map(|scene| (scene.street, scene.at));
+        let names = ["Harbor Tower", "Garden Tower", "Juniper Coffee"];
+        let mut found = 0;
+        for (name, at) in names
+            .map(|name| (name, [-79.0, 55.0]))
+            .into_iter()
+            .chain(streets)
+        {
+            let words = name.split(' ').collect::<Vec<_>>();
+            for typed in 1..=words.len() {
+                for focus in [None, Some(at)] {
+                    let options = TextSearchOptions {
+                        focus,
+                        ..TextSearchOptions::new(words[..typed].join(" "), 5)
+                    };
+                    let alone = state.places.search(&options).expect("search");
+                    let text = options.query.clone();
+                    let answered = |state: &AppState| {
+                        let asked = PlacesRequest::Text(options.clone());
+                        let answer = places_answer(state, asked).expect("answer");
+                        !answer.features.is_empty()
+                    };
+                    let named = alone.iter().any(|hit| {
+                        hit.record.layer == Layer::Poi.as_str()
+                            && search_key(&hit.record.name) == search_key(name)
+                    });
+                    if named && answered(&usual) {
+                        assert!(answered(&state), "{text:?} from {focus:?}");
+                        found += 1;
+                    }
+                }
+            }
+        }
+        assert!(found > 8, "{found} searches find the place");
+    }
+
+    #[test]
+    fn an_answer_spends_the_same_reads_however_much_was_asked_before_it() {
+        use crate::record::{DerivedSourceProvenance, PostcodeRecord, Record};
+
+        let dir = TempDir::new("autocomplete-reads");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let scenes = write_scenes(&mut writer);
+        for Scene { at: [lon, lat], .. } in &scenes {
+            let postcode = Record::Postcode(PostcodeRecord {
+                postcode: "9712 AB".to_string(),
+                country: None,
+                geometry: point_geometry(*lon, *lat),
+                source: DerivedSourceProvenance::osm_address_records(5),
+            });
+            writer.add(&postcode, None).expect("postcode");
+        }
+        writer.finish().expect("finish");
+        let spent = |state: &AppState, query: &str, focus| {
+            let request = state.searcher.request();
+            let options = TextAutocompleteOptions {
+                focus,
+                ..TextAutocompleteOptions::new(query, 5)
+            };
+            let named = Named {
+                request: (options.clone(), None),
+                languages: api::Languages::default(),
+                lists_hierarchy: false,
+            };
+            suggestions(state, options.clone(), &named, &request).expect("suggestions");
+            state
+                .searcher
+                .search_within(&options, &request)
+                .expect("search");
+            request.read()
+        };
+        let served = state_for(&pack, true);
+        let asked = scenes[..2]
+            .iter()
+            .flat_map(|scene| {
+                let texts = [
+                    scene.town.to_string(),
+                    format!("{}, {}", scene.street, scene.town),
+                    format!("{} 9712 AB {}", scene.street, scene.town),
+                ];
+                texts
+                    .into_iter()
+                    .flat_map(|text| [(text.clone(), None), (text, Some(scene.at))])
+            })
+            .collect::<Vec<_>>();
+        for (text, focus) in &asked {
+            spent(&served, text, *focus);
+        }
+        for (text, focus) in asked {
+            let first = spent(&state_for(&pack, true), &text, focus);
+            assert!(first > 0, "{text:?} from {focus:?}");
+            assert_eq!(
+                spent(&served, &text, focus),
+                first,
+                "{text:?} from {focus:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(
             searcher.search(&ambiguous).unwrap(),
             searcher
-                .search_at(&ambiguous, Depth::Query, &Request::new(Budget::DEFAULT))
+                .search_at(&ambiguous, &Request::new(Budget::DEFAULT))
                 .unwrap()
         );
         assert_eq!(

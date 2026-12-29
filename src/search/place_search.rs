@@ -121,7 +121,13 @@ impl PlaceSearch<'_> {
         typing: bool,
     ) -> Result<Option<(Vec<TextSearchHit>, QueryPlan, bool)>> {
         let queries = &self.completion.documents.queries;
-        let read = readings(queries, query_text, &[], Parses::All)?;
+        let read = readings(
+            queries,
+            query_text,
+            &[],
+            Parses::All,
+            self.completion.request,
+        )?;
         self.coarse_read(query_text, read, filters, focus, limit, typing)
     }
 
@@ -913,6 +919,14 @@ impl PlaceSearch<'_> {
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        let searcher = self.completion.documents.queries.reader.searcher();
+        for word in &words {
+            let term =
+                Term::from_field_text(self.completion.documents.queries.fields.name_text, word);
+            if searcher.doc_freq(&term)? == 0 {
+                return Ok(Vec::new());
+            }
+        }
         let mut clauses = words
             .iter()
             .map(|word| {
@@ -966,7 +980,6 @@ impl PlaceSearch<'_> {
             Some(bbox) => Box::new(self.completion.documents.queries.bounded(query, &[bbox])),
             None => query,
         };
-        let searcher = self.completion.documents.queries.reader.searcher();
         let docs = self.completion.documents.queries.house_search(
             &searcher,
             &query,
@@ -990,22 +1003,19 @@ impl PlaceSearch<'_> {
             .documents
             .rank_window(&searcher, &ranking)
             .rank_documents(top_docs, window, &mut |hit| Ok(filters.admit(hit)))?;
-        let records = self.completion.documents.pack.records();
         let mut found = Vec::with_capacity(hits.len());
         for hit in hits {
-            let names = records.names(hit.record_id)?;
-            let named = |name: &String| search_key(name).as_deref() == Some(key);
-            let exact = names.iter().any(named);
-            let own = names.first().is_some_and(named);
-            let band = focus_band_of(focus, hit.record.point);
-            let known = records.prominence(hit.record_id)?;
-            let fame = known.unwrap_or_default();
+            let names = self.completion.documents.queries.own_names(hit.record_id)?;
+            let exact = names.iter().any(|name| name == key);
+            let known = self
+                .completion
+                .documents
+                .pack
+                .hydrated(hit.record_id)?
+                .prominence;
             let order = (
                 Reverse(exact),
-                band,
-                Reverse(fame.importance / FAME_TIER),
-                Reverse(own),
-                Reverse(fame),
+                self.completion.documents.queries.renown(&hit, key, focus)?,
             );
             let grouped = grouped.get(&hit.record_id).copied().unwrap_or(1);
             found.push((
@@ -1648,6 +1658,7 @@ mod tests {
                     5,
                     &[],
                     bbox,
+                    &places.request(),
                 )
                 .expect("nearest")
                 .into_iter()
@@ -1696,7 +1707,10 @@ mod tests {
     #[test]
     fn a_named_place_is_near_else_best_known() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
-        let unstated = searcher.typed_places("", &[]).expect("typed places");
+        let request = searcher.request();
+        let unstated = searcher
+            .typed_places("", &[], &request)
+            .expect("typed places");
 
         let from_seattle = searcher
             .place_search(&Request::new(Budget::DEFAULT))
@@ -1714,7 +1728,10 @@ mod tests {
     #[test]
     fn a_named_place_may_be_an_alternate_name_or_a_street() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
-        let unstated = searcher.typed_places("", &[]).expect("typed places");
+        let request = searcher.request();
+        let unstated = searcher
+            .typed_places("", &[], &request)
+            .expect("typed places");
 
         let near = |words| {
             searcher
@@ -2072,11 +2089,20 @@ mod tests {
         let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
         let mut options = TextSearchOptions::new("Lindon Belgium", SCOPE_LIMIT);
         assert_eq!(
-            hit_ids(&searcher.place_in_area(&options).expect("place in area")),
+            hit_ids(
+                &searcher
+                    .place_in_area(&options, &searcher.request())
+                    .expect("place in area")
+            ),
             ["osm:node:9202"],
         );
         options.countries.push("FR".to_owned());
-        assert!(searcher.place_in_area(&options).expect("area").is_empty());
+        assert!(
+            searcher
+                .place_in_area(&options, &searcher.request())
+                .expect("area")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2084,7 +2110,10 @@ mod tests {
         let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
         let typed = |query: &str| {
             searcher
-                .place_in_area(&TextSearchOptions::new(query, SCOPE_LIMIT))
+                .place_in_area(
+                    &TextSearchOptions::new(query, SCOPE_LIMIT),
+                    &searcher.request(),
+                )
                 .expect("place in area")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -2185,7 +2214,11 @@ mod tests {
             (
                 "place in area",
                 false,
-                Box::new(|options| searcher.place_in_area(options).expect("area")),
+                Box::new(|options| {
+                    searcher
+                        .place_in_area(options, &searcher.request())
+                        .expect("area")
+                }),
             ),
             (
                 "postcode",

@@ -433,10 +433,6 @@ impl TextSearcher {
         Ok(ranked)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are separate parts of one query"
-    )]
     pub(super) fn order(
         &self,
         answers: Vec<Ranked>,
@@ -444,9 +440,7 @@ impl TextSearcher {
         names: Option<&names::NameOrder>,
         plans: &[QueryPlan],
         options: &TextSearchOptions,
-        depth: Depth,
         any_numbered: bool,
-        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let first = named.len();
         let mut ranked = named
@@ -487,7 +481,7 @@ impl TextSearcher {
                 .map(|ranked| (ranked.hit.record_id, ranked.key))
                 .collect::<HashMap<_, _>>();
             let mut hits = unnumbered.into_iter().map(|ranked| ranked.hit).collect();
-            let unnamed = self.order_by_names(order, options, depth, &mut hits, request)?;
+            let unnamed = self.order_by_names(order, options, &mut hits)?;
             ranked = numbered;
             ranked.extend(
                 hits.into_iter()
@@ -515,57 +509,52 @@ impl TextSearcher {
                     }),
             );
         }
-        let mut finer = Vec::new();
-        if ranked
-            .iter()
-            .any(|ranked| Precision::of(&ranked.hit, true).is_coarse())
-        {
-            for candidate in &ranked {
-                if !Precision::of(&candidate.hit, true).is_coarse()
-                    && !candidate.hit.placement.is_outside()
-                {
-                    finer.push(carried_words(&self.pack, &candidate.hit)?);
-                }
-            }
-        }
-        if !finer.is_empty() {
+        let finer = |hit: &TextSearchHit| {
+            !Precision::of(hit, true).is_coarse() && !hit.placement.is_outside()
+        };
+        if ranked.iter().any(|ranked| finer(&ranked.hit)) {
             let judging = self.judging();
             let placer = judging.placer();
             let stand_ins = StandIns::new(plans.iter());
-            let mut area_words = HashMap::new();
-            for candidate in &mut ranked {
-                let hit = &candidate.hit;
+            let mut finer_words = None::<Vec<Carried>>;
+            for at in 0..ranked.len() {
+                let hit = &ranked[at].hit;
                 if !Precision::of(hit, true).is_coarse() {
                     continue;
                 }
-                let carried = carried_words(&self.pack, hit)?;
-                let holding = self.areas_holding(hit.record_id)?;
-                for &area in &holding {
-                    if let std::collections::hash_map::Entry::Vacant(slot) = area_words.entry(area)
-                    {
-                        slot.insert(
-                            name_words(&self.pack, area)?
-                                .into_iter()
-                                .collect::<HashSet<_>>(),
-                        );
-                    }
+                let carried = self.carried(hit)?;
+                let mut holding = Vec::new();
+                for area in self.areas_holding(hit.record_id)? {
+                    holding.push(self.queries().own_names(area)?);
                 }
                 let beyond = stand_ins.beyond(
                     &placer,
                     &[usize::from(hit.signals.reading)],
                     hit,
                     |word| {
-                        carried.contains(word)
-                            || holding.iter().any(|area| area_words[area].contains(word))
+                        carried.holds(word) || holding.iter().any(|names| names_hold(names, word))
                     },
                 )?;
-                if !beyond.is_empty()
-                    && finer
-                        .iter()
-                        .any(|words| beyond.iter().all(|word| words.contains(word)))
+                if beyond.is_empty() {
+                    continue;
+                }
+                let words = match &finer_words {
+                    Some(words) => words,
+                    None => finer_words.insert(
+                        ranked
+                            .iter()
+                            .filter(|ranked| finer(&ranked.hit))
+                            .map(|ranked| self.carried(&ranked.hit))
+                            .collect::<Result<_>>()?,
+                    ),
+                };
+                if words
+                    .iter()
+                    .any(|words| beyond.iter().all(|word| words.holds(word)))
                 {
-                    candidate.key.stand_in = true;
-                    candidate.key.sought = Sought::StandIn;
+                    let key = &mut ranked[at].key;
+                    key.stand_in = true;
+                    key.sought = Sought::StandIn;
                 }
             }
         }
@@ -602,6 +591,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         hits: &mut Vec<TextSearchHit>,
         limit: usize,
+        request: &Request,
     ) -> Result<()> {
         if !hits.first().is_some_and(|hit| hit.fallback) {
             return Ok(());
@@ -611,6 +601,7 @@ impl TextSearcher {
             &clean_query(options.query.trim()),
             &[],
             Parses::All,
+            request,
         )?
         .plans;
         self.stated_after(hits, &plans, options, limit)
@@ -760,6 +751,13 @@ impl TextSearcher {
         Ok(())
     }
 
+    fn carried(&self, hit: &TextSearchHit) -> Result<Carried> {
+        Ok(Carried {
+            label: label_words(&hit.record),
+            names: self.queries().own_names(hit.record_id)?,
+        })
+    }
+
     pub(super) fn present(
         &self,
         hits: &mut Vec<TextSearchHit>,
@@ -889,22 +887,21 @@ fn mark_place(hit: &mut TextSearchHit) {
     hit.fallback = true;
 }
 
-fn carried_words(pack: &pack::Reader, hit: &TextSearchHit) -> Result<Vec<String>> {
-    let mut words = label_words(&hit.record);
-    words.extend(name_words(pack, hit.record_id)?);
-    Ok(words)
+struct Carried {
+    label: Vec<String>,
+    names: Arc<[String]>,
 }
 
-fn name_words(pack: &pack::Reader, record: RowIndex) -> Result<Vec<String>> {
-    let mut words = Vec::new();
-    for name in pack.records().names(record)? {
-        words.extend(
-            search_key(&name)
-                .iter()
-                .flat_map(|name| name.split_whitespace().map(str::to_string)),
-        );
+impl Carried {
+    fn holds(&self, word: &String) -> bool {
+        self.label.contains(word) || names_hold(&self.names, word)
     }
-    Ok(words)
+}
+
+fn names_hold(names: &[String], word: &str) -> bool {
+    names
+        .iter()
+        .any(|name| name.split_whitespace().any(|own| own == word))
 }
 
 fn place_as_written(plan: &QueryPlan) -> QueryPlan {
@@ -1020,16 +1017,7 @@ mod tests {
                     .map_or(order[0].record_id, |i| ids[i]);
                 let places = |hits| {
                     searcher
-                        .order(
-                            Vec::new(),
-                            hits,
-                            None,
-                            &[],
-                            &options,
-                            Depth::Query,
-                            false,
-                            &Request::new(Budget::DEFAULT),
-                        )
+                        .order(Vec::new(), hits, None, &[], &options, false)
                         .expect("places")
                 };
                 assert_eq!(places(order.clone())[0].record_id, expected);
@@ -1236,16 +1224,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let ordered = |searcher: &TextSearcher| {
                 searcher
-                    .order(
-                        Vec::new(),
-                        hits.clone(),
-                        None,
-                        &[],
-                        &options,
-                        Depth::Query,
-                        false,
-                        &Request::new(Budget::DEFAULT),
-                    )
+                    .order(Vec::new(), hits.clone(), None, &[], &options, false)
                     .expect("order")
             };
             assert_eq!(
@@ -1303,9 +1282,7 @@ mod tests {
                     None,
                     std::slice::from_ref(&plan),
                     &TextSearchOptions::new("Woodside", 5),
-                    Depth::Query,
                     false,
-                    &request,
                 )
                 .expect("order");
             assert_eq!(found.len(), size as usize);

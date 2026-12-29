@@ -63,7 +63,7 @@ impl TypedPlaces<'_> {
         Ok(hits)
     }
 
-    pub(super) fn request(&self) -> &Request {
+    pub(crate) fn request(&self) -> &Request {
         &self.request
     }
 }
@@ -1401,7 +1401,12 @@ impl Autocomplete<'_> {
 }
 
 impl TextSearcher {
-    pub fn typed_places(&self, query: &str, countries: &[String]) -> Result<TypedPlaces<'_>> {
+    pub fn typed_places(
+        &self,
+        query: &str,
+        countries: &[String],
+        request: &Request,
+    ) -> Result<TypedPlaces<'_>> {
         let text = clean_query(query.trim());
         let mut typed = TypedPlaces {
             searcher: self,
@@ -1414,12 +1419,18 @@ impl TextSearcher {
             places_typed: Vec::new(),
             readings: Vec::new(),
             names: AreaNames::default(),
-            request: Request::new(self.budget),
+            request: request.for_a_lookup(),
         };
         if typed.text.split_whitespace().nth(1).is_none() {
             return Ok(typed);
         }
-        let mut parsed = readings(&self.queries(), &typed.text, &[], Parses::All)?;
+        let mut parsed = readings(
+            &self.queries(),
+            &typed.text,
+            &[],
+            Parses::All,
+            &typed.request,
+        )?;
         typed.first = parsed.plans.first().map(|plan| Reading {
             text: plan.text(),
             plan: plan.clone(),
@@ -1463,7 +1474,8 @@ impl TextSearcher {
         &self,
         options: &TextAutocompleteOptions,
     ) -> Result<Vec<TextSearchHit>> {
-        let typed = self.typed_places(&options.query, &options.countries)?;
+        let request = self.request();
+        let typed = self.typed_places(&options.query, &options.countries, &request)?;
         self.autocomplete(options, &typed)
     }
 
@@ -1560,7 +1572,8 @@ impl TextSearcher {
             }
         }
         if let Some(normalized) = autocomplete_country_alias(options) {
-            let typed = self.typed_places(&normalized.query, &normalized.countries)?;
+            let typed =
+                self.typed_places(&normalized.query, &normalized.countries, &typed.request)?;
             return self.autocomplete_candidates(&normalized, &typed);
         }
         let completed = self.complete_address(options, typed)?;
@@ -2061,7 +2074,10 @@ mod tests {
         });
         let searcher = TextSearcher::open(&dir).expect("searcher");
         let query = "4321 AB";
-        let typed = searcher.typed_places(query, &[]).expect("typed places");
+        let request = searcher.request();
+        let typed = searcher
+            .typed_places(query, &[], &request)
+            .expect("typed places");
         for focus in [None, Some(at)] {
             let options = TextAutocompleteOptions {
                 focus,
@@ -2136,7 +2152,10 @@ mod tests {
             TextSearchHit::of_record(row, searcher.pack.record_summary(row).expect("summary"))
         };
         let placed = |query: &str| {
-            let typed = searcher.typed_places(query, &[]).expect("typed places");
+            let request = searcher.request();
+            let typed = searcher
+                .typed_places(query, &[], &request)
+                .expect("typed places");
             let mut hits = vec![hit(grand), hit(field)];
             typed.place(&mut hits).expect("place");
             hits.into_iter()

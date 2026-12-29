@@ -227,9 +227,8 @@ impl queries::Queries<'_> {
     fn marker(&self, written: Option<&str>, number: &str) -> Result<Option<NumberMarker>> {
         let mut numbers = self.marked_numbers.get_or(number.to_owned(), || {
             let words = self.marker_words.unwritten().iter().map(String::as_str);
-            Ok(self
-                .numbers_after(&words.collect::<Vec<_>>(), number)?
-                .into())
+            self.numbers_after(&words.collect::<Vec<_>>(), number)
+                .map(Arc::from)
         })?;
         if let Some(written) = written {
             let spaced = format!("{written} ");
@@ -647,7 +646,7 @@ impl TextSearcher {
         let split = queries.split_marked_number(query_text)?;
         let text = split.as_deref().unwrap_or(query_text);
         let mut sources = if split.is_some() {
-            let read = readings(&queries, text, context, parses)?;
+            let read = readings(&queries, text, context, parses, request)?;
             let count = read.text_count;
             read.into_readings()
                 .into_iter()

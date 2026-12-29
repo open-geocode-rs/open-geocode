@@ -356,7 +356,8 @@ fn row_examples(
     }
     if let Some(prefix) = prefix {
         let options = TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY);
-        let typed = searcher.typed_places(&options.query, &options.countries)?;
+        let request = searcher.request();
+        let typed = searcher.typed_places(&options.query, &options.countries, &request)?;
         take(searcher.autocomplete(&options, &typed)?);
     }
     Ok((queries.len() + usize::from(prefix.is_some()), examples))
