@@ -37,7 +37,9 @@ You don't need it when a proxy serves the page and og from one origin, or when y
 og serves `/geocode`, `/places`, `/autocomplete` and `/reverse` for geocoding, `/jobs` for CSV files, `/healthz` and `/readyz` for health, `/version` for the build and pack it is serving, and `/openapi.json` for its contract.
 See the [API reference](/docs/api/) for every endpoint and parameter.
 
-Single lookups are GET and stateless, so they cache well behind a CDN.
+Single lookups are GET, and each answer carries an `ETag`.
+A browser or CDN that already holds the answer sends the tag back, and og replies `304` without searching again.
+The tag changes when you update og or the pack, so nobody keeps an old answer.
 `/geocode`, `/places` and `/reverse` also take a batch of up to 1,000 lookups as a JSON array, sent as `QUERY` or `POST`.
 Responses are compressed with zstd or gzip when the client's `Accept-Encoding` allows it.
 
