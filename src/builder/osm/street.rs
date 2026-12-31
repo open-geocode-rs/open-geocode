@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     builder::report::CandidateIssue,
+    geo::{METRES_PER_DEGREE, haversine_m, line_geometry, line_parts},
     record::{ObjectType, Record, RoadClass, SortedWayIds, SourceProvenance, StreetRecord},
-    util::geo::haversine_m,
-    util::geo::{METRES_PER_DEGREE, line_geometry, line_parts},
 };
 
 use super::{

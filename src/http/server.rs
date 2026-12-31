@@ -25,6 +25,7 @@ use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     asks,
     categories::{self, Kind, Said, Wanted, Weights},
+    geo::haversine_m,
     http::{
         admission::{Class, Lookups},
         batch::{self, Lookup},
@@ -39,9 +40,12 @@ use crate::{
         revalidate::{AnswerSource, revalidate},
         version,
     },
-    ids::{self, Catalogue, RecordId},
     limits::Limits,
-    pack::{Reader, records::ReadMemo},
+    pack::{
+        Reader,
+        ids::{self, Catalogue, RecordId},
+        records::ReadMemo,
+    },
     record::Layer,
     resources::Resources,
     reverse::{PackReverseGeocoder, ReverseOptions},
@@ -50,9 +54,8 @@ use crate::{
         LastWord, OfKinds, OfPois, PoiNames, ReadAs, TOWN_RADIUS_M, TextSearchHit,
         TextSearchOptions, TextSearcher, TypedPlaces, autocomplete_tokens,
         effective_autocomplete_limit, effective_limit, explained, kind_typo, name_starts_as,
-        street_name, suggest, typed_highlights,
+        street_name, suggest, typed_highlights, within_bias,
     },
-    util::geo::haversine_m,
     util::{fold::search_key, hilbert::hilbert_key},
 };
 
@@ -2495,7 +2498,7 @@ fn request_and_where(
     }
     let steps = read.steps();
     let is_no_guess = |hit| {
-        let is_near = options.focus.is_some_and(|focus| is_near_to(hit, focus));
+        let is_near = options.focus.is_some_and(|focus| within_bias(hit, focus));
         let is_no_such_kind = || !crate::search::is_of_kinds(hit, &steps.concat());
         is_called_so_and_is_no(hit, query, &steps)
             || (is_near
@@ -2659,13 +2662,7 @@ fn request_and_where(
 }
 
 fn nearby(hits: &[TextSearchHit], focus: [f64; 2]) -> impl Iterator<Item = &TextSearchHit> {
-    hits.iter().filter(move |hit| is_near_to(hit, focus))
-}
-
-fn is_near_to(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
-    hit.record
-        .point
-        .is_some_and(|point| haversine_m(lon, lat, point.lon, point.lat) <= BIAS_RADIUS_M)
+    hits.iter().filter(move |hit| within_bias(hit, focus))
 }
 
 fn is_street_or_address(hit: &TextSearchHit) -> bool {
@@ -3059,7 +3056,7 @@ fn looked_around(
         typed_places.request(),
     )?;
     let mut hits = pois_as_typed(state, &asked, &typed)?;
-    hits.retain(|hit| is_near_to(hit, focus) && is_just_called(hit, words));
+    hits.retain(|hit| within_bias(hit, focus) && is_just_called(hit, words));
     Ok(hits)
 }
 
@@ -9420,9 +9417,7 @@ pub(crate) mod router_tests {
                 let mut away = held
                     .iter()
                     .filter(|(held, _)| *held == kind)
-                    .map(|(_, point)| {
-                        crate::util::geo::haversine_m(lon, lat, point[0], point[1]).round()
-                    })
+                    .map(|(_, point)| crate::geo::haversine_m(lon, lat, point[0], point[1]).round())
                     .collect::<Vec<_>>();
                 away.sort_by(f64::total_cmp);
                 for limit in [1, 5, 10, 40] {

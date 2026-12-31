@@ -4,11 +4,15 @@ use crate::error::{Error, Result};
 
 use crate::{
     container::{Bytes, Container, Writer},
-    enclosing::{self, AreaTags},
-    record::RowIndex,
-    record::chain::TownBasis,
-    record::context::{AdminContextTuple, AdminEntry, RecordContext, TierSet},
-    records::ContextRef,
+    pack::{
+        enclosing::{self, AreaTags},
+        records::ContextRef,
+    },
+    record::{
+        RowIndex,
+        chain::TownBasis,
+        context::{AdminContextTuple, AdminEntry, RecordContext, TierSet},
+    },
     util::codec::{read_u32_le, read_u64_le},
 };
 

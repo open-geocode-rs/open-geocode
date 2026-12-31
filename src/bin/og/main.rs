@@ -1,5 +1,6 @@
 mod app;
 mod ask;
+mod background;
 mod batch;
 mod engine;
 mod format;
@@ -284,7 +285,7 @@ fn build(
     };
     let pack = request.pack.clone();
     let mut job = BuildJob::start(request, Arc::new(home));
-    let interrupted = job.cancel_flag();
+    let interrupted = job.background.cancel_flag();
     signal_hook::flag::register_conditional_shutdown(
         signal_hook::consts::SIGINT,
         130,
@@ -314,7 +315,7 @@ fn build(
                 printed += 1;
             }
         }
-        if let Some(outcome) = job.take() {
+        if let Some(outcome) = job.background.take() {
             let built = match outcome {
                 Err(error) if job::cancelled(&error) => {
                     eprintln!("Cancelled; the unfinished Pack was removed.");
@@ -639,8 +640,8 @@ mod tests {
             std::sync::Arc::clone(&progress),
         );
         while generations(&pack) == 0 {
-            if job.is_finished() {
-                let ended = job.take().map(|built| built.map(|_| ()));
+            if job.background.is_finished() {
+                let ended = job.background.take().map(|built| built.map(|_| ()));
                 panic!("the build ended before it made a generation: {ended:?}");
             }
             std::thread::yield_now();

@@ -3,19 +3,21 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::{
-    feature_properties::PartMatch, pack::PointPrecision, record::Layer, util::fold::search_key,
+    feature_properties::PartMatch,
+    pack::PointPrecision,
+    parse::lattice::{NUMBER_MARKERS, PLACE_MARKERS},
+    record::Layer,
+    util::fold::search_key,
 };
 
 use super::{TextSearchHit, numbered_area};
 
-const MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
-const PLACE_MARKERS: &str = include_str!("../parse/lattice/data/glue_markers.txt");
 const SUBDIVISIONS: &str = include_str!("../parse/lattice/data/area_subdivision_markers.txt");
 const DIGITS: &str = "[0-9０-９]{1,8}";
 const DASH: &str = "[-‐‑–－]";
 
 fn markers() -> impl Iterator<Item = (&'static str, &'static str)> {
-    MARKERS.lines().map(|row| {
+    NUMBER_MARKERS.lines().map(|row| {
         row.split_once('\t')
             .expect("a marker row holds a position and a marker")
     })
@@ -648,7 +650,7 @@ impl WrittenAddress {
         self.text == other.text
             && match (self.point, other.point) {
                 (Some([lon, lat]), Some([other_lon, other_lat])) => {
-                    crate::util::geo::haversine_m(lon, lat, other_lon, other_lat) <= SAME_ADDRESS_M
+                    crate::geo::haversine_m(lon, lat, other_lon, other_lat) <= SAME_ADDRESS_M
                 }
                 _ => true,
             }

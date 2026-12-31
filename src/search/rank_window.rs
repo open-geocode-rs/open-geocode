@@ -25,18 +25,16 @@ use super::{
 };
 use crate::country::CountryCode;
 use crate::{
-    confidence::Features,
     error::{Error, Result},
-    geo::{dequantize, quantize},
-    pack::{Point, PointPrecision, RowIndex, Summary},
-    parse::lattice,
-    rank::Signals,
-    record::{Layer, ObjectType, Prominence},
-    text_index::{address_number_terms, flat_number_term, street_search_text},
-    util::{
-        fold::{exact_key, search_key},
-        geo::haversine_m,
+    geo::{dequantize, haversine_m, quantize},
+    pack::{
+        Point, PointPrecision, RowIndex, Summary,
+        text_index::{address_number_terms, flat_number_term, street_search_text},
     },
+    parse::lattice,
+    record::{Layer, ObjectType, Prominence},
+    search::{confidence::Features, rank::Signals},
+    util::fold::{exact_key, search_key},
 };
 
 const RANK_WINDOW_FACTOR: usize = 3;

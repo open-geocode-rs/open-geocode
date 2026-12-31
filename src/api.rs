@@ -12,17 +12,16 @@ use utoipa::ToSchema;
 use crate::{
     country::CountryCode,
     licences::OSM_DATASET,
-    pack::{LanguageNames, Reader, RowIndex, Summary, name_as, text_index::street_search_text},
-    record::chain::Covering,
-    record::labels,
+    pack::{
+        LanguageNames, Reader, RowIndex, Summary, name_as, records, spatial_index,
+        text_index::street_search_text,
+    },
     record::{
         AccessPoint, AddressComponents, Brand, Contact, InterpolationAddressComponents, Layer,
-        ObjectType, PlaceLayer, Record, RoadClass,
+        ObjectType, PlaceLayer, Record, RoadClass, chain::Covering, labels,
     },
-    records, reverse,
-    reverse::{MatchKind, ReverseResponse},
+    reverse::{self, MatchKind, ReverseResponse},
     search::TextSearchHit,
-    spatial_index,
 };
 
 /// A GeoJSON FeatureCollection answering `/geocode`, `/places` or
@@ -206,7 +205,7 @@ pub enum PointType {
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct Common {
     #[serde(skip)]
-    pub(crate) tiger_range: Option<crate::tiger::Range>,
+    pub(crate) tiger_range: Option<crate::pack::tiger::Range>,
     #[serde(skip)]
     pub(crate) tiger_block: Option<String>,
     #[serde(skip)]
@@ -1127,8 +1126,11 @@ fn localize_common(
             part.clone_from(&area.name);
         }
     }
-    common.address_lines =
-        crate::address_lines::address_lines(common.layer, &common.address, &common.context);
+    common.address_lines = crate::address_template::lines::address_lines(
+        common.layer,
+        &common.address,
+        &common.context,
+    );
     let renamed = common
         .local_name
         .as_deref()
@@ -1626,7 +1628,7 @@ pub fn measure_from(collection: &mut ForwardCollection, focus: Option<[f64; 2]>)
     };
     for feature in &mut collection.features {
         let [feature_lon, feature_lat] = feature.geometry.coordinates;
-        let metres = crate::util::geo::haversine_m(lon, lat, feature_lon, feature_lat);
+        let metres = crate::geo::haversine_m(lon, lat, feature_lon, feature_lat);
         feature.properties.distance_m = Some((metres * 100.0).round() / 100.0);
     }
 }
@@ -1731,7 +1733,7 @@ pub fn reverse_collection(pack: &Reader, response: &ReverseResponse) -> Result<R
                     .address
                     .postcode
                     .clone_from(&result.context.postcode);
-                summary.source.dataset = crate::tiger::DATASET.into();
+                summary.source.dataset = crate::pack::tiger::DATASET.into();
             } else {
                 let interpolation = pack.interpolation(record_id)?.ok_or_else(|| {
                     Error::Inconsistent(format!("record {record_id} is not an interpolation"))
@@ -1953,7 +1955,7 @@ fn common(
             summary.layer
         ))
     })?;
-    let tiger_estimate = summary.source.dataset == crate::tiger::DATASET;
+    let tiger_estimate = summary.source.dataset == crate::pack::tiger::DATASET;
     let tiger_number = summary
         .address
         .housenumber
@@ -2042,7 +2044,7 @@ fn common(
         zcta_postcode,
         building: summary.building,
         access: summary.access,
-        address_lines: crate::address_lines::address_lines(layer, &address, &context),
+        address_lines: crate::address_template::lines::address_lines(layer, &address, &context),
         address,
         near,
         context,
@@ -2084,8 +2086,11 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
     if renamed.is_empty() {
         return Ok(Vec::new());
     }
-    common.address_lines =
-        crate::address_lines::address_lines(common.layer, &common.address, &common.context);
+    common.address_lines = crate::address_template::lines::address_lines(
+        common.layer,
+        &common.address,
+        &common.context,
+    );
     let (label, moved) = relabel(&common.label, &renamed);
     common.label = label;
     Ok(moved)

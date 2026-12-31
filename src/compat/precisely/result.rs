@@ -9,8 +9,8 @@ use crate::{
         PlaceInTown, encode_parts,
         usps::{self, Style, UsAddress},
     },
-    iso,
     record::Layer,
+    util::iso,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ struct Geometry {
 #[derive(Debug, Deserialize)]
 struct Properties {
     #[serde(skip)]
-    tiger_range: Option<crate::tiger::Range>,
+    tiger_range: Option<crate::pack::tiger::Range>,
     #[serde(skip)]
     tiger_block: Option<String>,
     #[serde(skip)]
@@ -785,7 +785,7 @@ impl Feature {
                     if range.from <= range.to { "F" } else { "R" }.into(),
                 ),
             ]);
-            if properties.source.dataset == crate::tiger::DATASET {
+            if properties.source.dataset == crate::pack::tiger::DATASET {
                 candidate.custom_fields.insert("REC_TYPE", "T".into());
             }
         }
@@ -877,7 +877,7 @@ impl Feature {
             ),
             (
                 GEOHASH,
-                point.map(|[lon, lat]| crate::util::geo::geohash(lat, lon, GEOHASH_CHARS)),
+                point.map(|[lon, lat]| crate::geo::geohash(lat, lon, GEOHASH_CHARS)),
             ),
         ];
         candidate.insert_present(restated);

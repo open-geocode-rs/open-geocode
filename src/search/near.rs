@@ -15,7 +15,7 @@ use super::{
     rank_window::{document_records, segment_columns},
     top,
 };
-use crate::{error::Result, spatial_index::Closest, util::geo::haversine_m};
+use crate::{error::Result, geo::haversine_m, pack::spatial_index::Closest};
 
 const BLOCK_DOCS: u32 = 1_024;
 

@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Instant,
 };
 
@@ -19,7 +19,10 @@ use open_geocode::{
     },
 };
 
-use crate::engine::{Hit, name_of};
+use crate::{
+    background::Background,
+    engine::{Hit, name_of},
+};
 
 pub(crate) const PREVIEW_ROWS: usize = 3;
 const LATEST_ROWS: usize = 8;
@@ -497,39 +500,7 @@ pub(crate) struct Run {
     pub stats: Arc<RunStats>,
     pub started: Instant,
     pub output: PathBuf,
-    cancel: Arc<AtomicBool>,
-    handle: Option<JoinHandle<Result<()>>>,
-}
-
-impl Run {
-    pub(crate) fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(JoinHandle::is_finished)
-    }
-
-    pub(crate) fn take(&mut self) -> Option<Result<()>> {
-        if !self.is_finished() {
-            return None;
-        }
-        let handle = self.handle.take()?;
-        Some(
-            handle
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("the run stopped unexpectedly"))),
-        )
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        self.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+    pub background: Background<()>,
 }
 
 pub(crate) struct BatchSession {
@@ -569,7 +540,6 @@ impl BatchSession {
         self.output = self.file.output_path();
         let output = self.output.clone();
         let stats = Arc::new(RunStats::default());
-        let cancel = Arc::new(AtomicBool::new(false));
         let options = BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: self.file.path.clone(),
@@ -584,18 +554,21 @@ impl BatchSession {
                     .collect(),
             ],
             observer: Some(Arc::clone(&stats) as Arc<dyn Observer>),
-            cancel: Arc::clone(&cancel),
             ..BatchOptions::default()
         };
-        let handle =
-            thread::spawn(move || run_batch_geocode(&options).map(|_| ()).map_err(Into::into));
+        let background = Background::spawn("run", move |cancel| {
+            run_batch_geocode(&BatchOptions {
+                cancel: Arc::clone(cancel),
+                ..options
+            })?;
+            Ok(())
+        });
         self.summary = None;
         self.run = Some(Run {
             stats,
             started: Instant::now(),
             output,
-            cancel,
-            handle: Some(handle),
+            background,
         });
     }
 

@@ -148,6 +148,8 @@ fn is_neutral(word: &str) -> bool {
         })
 }
 
+pub(crate) const NUMBER_MARKERS: &str = include_str!("lattice/data/house_number_markers.txt");
+pub(crate) const PLACE_MARKERS: &str = include_str!("lattice/data/glue_markers.txt");
 const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
 
 pub fn numeral_value(character: char) -> Option<u32> {

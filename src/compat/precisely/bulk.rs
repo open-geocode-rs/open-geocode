@@ -26,11 +26,12 @@ use super::{
     result::{Feature, Product},
 };
 use crate::{
+    batch::BYTE_ORDER_MARK,
     compat::VendorError,
-    http::server::AppState,
     http::{
         bounds::UPLOAD_STALL_SECONDS,
         jobs::{self, Status},
+        server::AppState,
     },
 };
 
@@ -442,8 +443,6 @@ struct Columns {
     region: Option<usize>,
     postcode: Option<usize>,
 }
-
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 fn read_header(reader: &mut csv::Reader<File>) -> Result<Columns, VendorError> {
     let missing = || {

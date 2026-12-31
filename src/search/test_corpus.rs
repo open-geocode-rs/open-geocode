@@ -6,13 +6,12 @@ use super::*;
 use crate::geo::point_geometry;
 use crate::{
     feature_properties::Address,
-    pack::Source,
+    pack::{Source, text_index::PostcodeAreas},
     record::{
         AddressComponents, AddressRecord, DerivedSourceProvenance, LocationPrecision, ObjectType,
         PostcodeRecord, Prominence, SourceProvenance, StreetRecord,
     },
     test_support::TempDir,
-    text_index::PostcodeAreas,
     util::random::SplitMix64,
 };
 
@@ -131,7 +130,7 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
     let street = write_numbers(&mut writer);
     finish_with_ranges(
         writer,
-        vec![crate::tiger::Range {
+        vec![crate::pack::tiger::Range {
             street,
             from: 2,
             to: 98,
@@ -146,12 +145,12 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
     dir
 });
 
-fn finish_with_ranges(writer: PackFixture, ranges: Vec<crate::tiger::Range>) {
+fn finish_with_ranges(writer: PackFixture, ranges: Vec<crate::pack::tiger::Range>) {
     let mut pack = writer.seal_with_streets_and_ids();
     pack.add_sections([crate::pack::NewSection {
-        name: crate::tiger::SECTION.into(),
-        version: crate::tiger::VERSION,
-        content: crate::pack::Content::Bytes(crate::tiger::encode(ranges)),
+        name: crate::pack::tiger::SECTION.into(),
+        version: crate::pack::tiger::VERSION,
+        content: crate::pack::Content::Bytes(crate::pack::tiger::encode(ranges)),
     }])
     .expect("TIGER section");
     pack.publish().expect("publish");
@@ -2855,7 +2854,7 @@ pub(crate) struct NamedStreet {
 
 fn write_street(
     writer: &mut PackFixture,
-    ranges: &mut Vec<crate::tiger::Range>,
+    ranges: &mut Vec<crate::pack::tiger::Range>,
     towns: &mut HashMap<RowIndex, Vec<String>>,
     random: &mut SplitMix64,
     country: RowIndex,
@@ -2941,7 +2940,7 @@ fn write_street(
             range.representative_point = [lon, 40.0005];
             writer.add(&range.into(), context()).expect("range");
         }
-        "tiger" => ranges.push(crate::tiger::Range {
+        "tiger" => ranges.push(crate::pack::tiger::Range {
             street,
             from: 2,
             to: 98,

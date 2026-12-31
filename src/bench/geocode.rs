@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    geo::{METRES_PER_DEGREE, geohash},
     search::{TextSearchOptions, TextSearcher},
-    util::geo::{METRES_PER_DEGREE, geohash},
 };
 
 #[derive(Debug, Clone)]

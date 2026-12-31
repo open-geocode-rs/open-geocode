@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{record::place_rank, util::geo::nearest_lon_within};
+use crate::{geo::nearest_lon_within, record::place_rank};
 
 use super::*;
 
@@ -330,7 +330,9 @@ impl TextSearcher {
                             if !stated.is_empty()
                                 && !stated
                                     .iter()
-                                    .filter_map(|own| crate::text_index::compact_postcode(own))
+                                    .filter_map(|own| {
+                                        crate::pack::text_index::compact_postcode(own)
+                                    })
                                     .any(|own| postcode.holds(&own))
                             {
                                 part.stating_others.push(address(&street, record)?);
@@ -502,7 +504,7 @@ impl TextSearcher {
         }
         let mut hits = self.records_named(&key, filters, focus, &[], false, request)?;
         if key.chars().any(|c| c.is_ascii_digit())
-            && let Some(code) = crate::text_index::compact_postcode(&key)
+            && let Some(code) = crate::pack::text_index::compact_postcode(&key)
         {
             for record in self.postcodes().postcode_records(&[code], NAMED_WINDOW)? {
                 let summary = self.pack.record_summary(record)?;
@@ -1180,7 +1182,7 @@ fn country_code(key: &str) -> Option<CountryCode> {
     }
     match key.len() {
         2 => CountryCode::parse(key),
-        3 => crate::iso::alpha2_of(&key.to_ascii_uppercase()).and_then(CountryCode::parse),
+        3 => crate::util::iso::alpha2_of(&key.to_ascii_uppercase()).and_then(CountryCode::parse),
         _ => None,
     }
 }

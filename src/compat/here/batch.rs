@@ -3,7 +3,7 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use axum::{
@@ -23,11 +23,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     compat::VendorError,
-    http::server::AppState,
     http::{
         bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
-        jobs::{self, Endpoint, Status},
+        jobs::{self, Endpoint, Status, unix_now},
         problem::{ErrorCode, Problem},
+        server::AppState,
     },
 };
 
@@ -304,12 +304,6 @@ pub(super) async fn version() -> Response {
 pub(super) async fn health(State(state): State<AppState>) -> Response {
     let status = if state.is_ready() { "ok" } else { "fail" };
     axum::Json(json!({ "status": status })).into_response()
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 pub(super) fn date_time(seconds: u64) -> String {

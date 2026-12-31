@@ -16,13 +16,15 @@ use crate::geo::quantize;
 use crate::{
     container::{self, Bytes, Container},
     extsort::{Scratch, ScratchFile},
-    pack::RowIndex,
+    geo::{EARTH_RADIUS_M, haversine_m, line_parts},
+    pack::{
+        RowIndex, SpatialManifest,
+        records::{self, BLOCK_RECORDS},
+    },
     record::{Layer, Record},
-    records::{self, BLOCK_RECORDS},
     util::{
         bits::{self, BitWriter},
         codec::{get_u8, get_u64, put_u64, read_u32_le, read_u64_le},
-        geo::{EARTH_RADIUS_M, haversine_m, line_parts},
     },
 };
 
@@ -57,14 +59,6 @@ pub struct SegmentCandidate {
     pub closest_lat: f64,
     pub distance_m: f64,
     pub fraction: f64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Commit {
-    pub point_count: u64,
-    pub line_count: u64,
-    pub block_count: u64,
-    pub context_point_count: u64,
 }
 
 fn bbox_bytes(bbox: BoundingBox) -> [u8; BOX_BYTES] {
@@ -482,10 +476,10 @@ impl Sealing {
         }))
     }
 
-    pub fn finish(self, pack: &mut container::Writer) -> Result<Commit> {
+    pub fn finish(self, pack: &mut container::Writer) -> Result<SpatialManifest> {
         let Self(mut writer) = self;
         writer.close_blocks_before(writer.record_count.div_ceil(BLOCK_RECORDS))?;
-        Ok(Commit {
+        Ok(SpatialManifest {
             point_count: writer.points,
             block_count: writer.blocks.finish(pack, BLOCKS)?,
             line_count: writer.lines.finish(pack, LINES)?,
@@ -1591,11 +1585,11 @@ mod tests {
     use super::*;
     use crate::geo::point_geometry;
     use crate::{
+        pack::records,
         record::{
             AddressComponents, AddressRecord, DerivedSourceProvenance, LocationPrecision,
             ObjectType, PostcodeRecord, SourceProvenance, StreetRecord,
         },
-        records,
         test_support::TempDir,
     };
     use geojson::GeometryValue;
@@ -1697,7 +1691,7 @@ mod tests {
         );
     }
 
-    fn build(records: &[Record]) -> (TempDir, Reader, Commit) {
+    fn build(records: &[Record]) -> (TempDir, Reader, SpatialManifest) {
         let root = TempDir::new("spatial");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
         let mut writer =

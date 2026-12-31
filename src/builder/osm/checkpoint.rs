@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builder::{
         addresses::AddressFile, plan::ItemCounts, progress::BuildStage, report::BuilderReport,
-        report::SorterReport,
     },
     error::{Error, Result},
-    extsort::{Ledger, RunState, SorterState, Spill},
+    extsort::{Ledger, RunState, SortStats, SorterState, Spill},
     pack::{SealedState, SealingState},
     util::codec::{
         Delta, get_delta, get_i64, get_string, get_u8, get_u64, put_delta, put_i64, put_str,
@@ -120,7 +119,7 @@ pub(super) struct State {
     pub report: BuilderReport,
     pub audit: AuditState,
     pub sorters: Vec<SorterState>,
-    pub sorted: BTreeMap<String, SorterReport>,
+    pub sorted: BTreeMap<String, SortStats>,
     pub next_file: u64,
     pub ledger: Ledger,
     pub scanned: Option<ScanCounts>,

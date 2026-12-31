@@ -39,9 +39,21 @@ use crate::util::street_words::is_numeric_token;
 use crate::util::street_words::is_street_type;
 use crate::{
     categories::Kind,
-    confidence::{Agreement, Features},
-    context_postings::ContextPostings,
-    pack::{self, Point, PointPrecision, RowIndex, Summary, records::ReadMemo},
+    geo::{MIN_METRES_PER_DEGREE, haversine_m},
+    pack::{
+        self, Point, PointPrecision, RowIndex, Summary,
+        context_postings::ContextPostings,
+        records::ReadMemo,
+        spatial_index,
+        text_index::{
+            AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
+            INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
+            MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PARCEL_LAYER, PLACE_RANK_FIELD,
+            POSTCODE_AREA_RADIUS_M, PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD,
+            address_number_terms, base_house_number, compact_postcode, open_text_index,
+            street_search_text,
+        },
+    },
     parse::{
         lattice::{
             self, Explanation, LabelSet, LatticeTagger, PlaceNesting, Tokens, automaton_builder,
@@ -50,21 +62,15 @@ use crate::{
         },
         types::{Label, Tagged},
     },
-    rank::{Ranker, Signals},
-    record::labels,
-    record::{AddressRecord, Layer, ObjectType, PlaceLayer, PoiRecord, Record},
-    spatial_index,
-    text_index::{
-        AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
-        INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
-        MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PARCEL_LAYER, PLACE_RANK_FIELD,
-        POSTCODE_AREA_RADIUS_M, PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD,
-        address_number_terms, base_house_number, compact_postcode, open_text_index,
-        street_search_text,
+    record::{AddressRecord, Layer, ObjectType, PlaceLayer, PoiRecord, Record, labels},
+    search::{
+        confidence::{Agreement, Features},
+        rank::{Ranker, Signals},
     },
-    util::fold::{exact_key, replaced_characters, search_key},
-    util::geo::haversine_m,
-    util::memo::Memo,
+    util::{
+        fold::{exact_key, replaced_characters, search_key},
+        memo::Memo,
+    },
 };
 
 pub mod confidence;
@@ -862,8 +868,7 @@ fn bias_bounds(focus: [f64; 2]) -> BoundingBox {
 }
 
 fn bounds_around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
-    const METRES_PER_DEGREE: f64 = 110_000.0;
-    let lat_span = radius_m / METRES_PER_DEGREE;
+    let lat_span = radius_m / MIN_METRES_PER_DEGREE;
     let min_lat = (lat - lat_span).max(-90.0);
     let max_lat = (lat + lat_span).min(90.0);
     let cos = min_lat.abs().max(max_lat.abs()).to_radians().cos();
@@ -881,7 +886,7 @@ fn bounds_around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
     }
 }
 
-fn within_bias(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
+pub(crate) fn within_bias(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
     hit.record
         .point
         .is_some_and(|point| haversine_m(lon, lat, point.lon, point.lat) <= BIAS_RADIUS_M)
@@ -2181,7 +2186,7 @@ fn suggest_typed(
 
 fn autocomplete_country_alias(options: &TextSearchOptions) -> Option<TextSearchOptions> {
     let (address, suffix) = options.query.rsplit_once(',')?;
-    let country = crate::iso::alpha2_of(suffix.trim())?;
+    let country = crate::util::iso::alpha2_of(suffix.trim())?;
     let number = address.split_whitespace().next()?;
     if !is_numeric_token(number)
         || address.split_whitespace().take(3).count() < 3
@@ -3325,7 +3330,7 @@ mod tests {
 
     #[test]
     fn answers_carry_a_confidence_only_from_a_calibrated_pack() {
-        use crate::confidence::{FEATURES, Model};
+        use crate::search::confidence::{FEATURES, Model};
 
         let temp_dir = TempDir::new("search-confidence");
         let mut writer = PackFixture::create(&temp_dir).expect("writer");

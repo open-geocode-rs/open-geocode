@@ -20,13 +20,11 @@ use super::{
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
-    extsort::{ExternalSorter, Scratch, ScratchFile, Spill, Spool},
+    extsort::{ExternalSorter, Scratch, ScratchFile, Spill, Spool, flushed},
+    geo::haversine_m,
     pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
     parse::lattice::{automaton_builder, other_forms},
-    util::{
-        codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
-        geo::haversine_m,
-    },
+    util::codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
 };
 
 pub(crate) const SECTION: &str = "places/famed";
@@ -198,12 +196,6 @@ fn block_subjects(pack: &pack::Reader, block: u64, subjects: &mut Vec<Subject>) 
     Ok(())
 }
 
-fn finished(writer: BufWriter<ScratchFile>) -> Result<ScratchFile> {
-    writer
-        .into_inner()
-        .map_err(|error| Error::Io(error.into_error()))
-}
-
 fn part(scratch: &Arc<Scratch>, name: &str) -> Result<BufWriter<ScratchFile>> {
     Ok(BufWriter::new(ScratchFile::create(
         scratch,
@@ -268,7 +260,7 @@ fn write(
     }
     word_starts.write_all(&text_at.to_le_bytes())?;
     posting_starts.write_all(&posted_at.to_le_bytes())?;
-    let words = finished(words.into_inner()?)?;
+    let words = flushed(words.into_inner()?)?;
 
     let mut subject_starts = part(scratch, "subject_starts")?;
     let mut subjects = part(scratch, "subjects")?;
@@ -305,13 +297,13 @@ fn write(
 
     let parts = [
         words,
-        finished(word_starts)?,
-        finished(word_text)?,
-        finished(posting_starts)?,
-        finished(posted)?,
-        finished(subject_starts)?,
-        finished(subjects)?,
-        finished(importance)?,
+        flushed(word_starts)?,
+        flushed(word_text)?,
+        flushed(posting_starts)?,
+        flushed(posted)?,
+        flushed(subject_starts)?,
+        flushed(subjects)?,
+        flushed(importance)?,
     ];
     let mut section = part(scratch, "section")?;
     for part in &parts {
@@ -320,7 +312,7 @@ fn write(
     for part in &parts {
         io::copy(&mut File::open(part.path())?, &mut section)?;
     }
-    finished(section)
+    flushed(section)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

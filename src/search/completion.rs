@@ -1328,8 +1328,7 @@ impl Autocomplete<'_> {
                         .point
                         .zip(right.record.point)
                         .is_some_and(|(a, b)| {
-                            crate::util::geo::haversine_m(a.lon, a.lat, b.lon, b.lat)
-                                <= SAME_STREET_M
+                            crate::geo::haversine_m(a.lon, a.lat, b.lon, b.lat) <= SAME_STREET_M
                         })
         };
         for hit in streets {

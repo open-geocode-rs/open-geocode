@@ -21,13 +21,14 @@ use crate::{
     builder::osm::containment,
     country::CountryCode,
     error::{Error, Result},
+    geo::haversine_m,
     licences,
     memory::{MemoryBudget, Reservation},
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
         SourceProvenance,
     },
-    util::{fold::search_key, geo::haversine_m, ordered::map_in_order},
+    util::{fold::search_key, ordered::map_in_order},
 };
 
 use super::{Identity, Place, normalized_phone, normalized_website};
@@ -2057,8 +2058,13 @@ mod tests {
         let before = sampler.to_bytes();
         sampler.offer(0, None, &record);
         assert_eq!(sampler.to_bytes(), before);
-        let indexed =
-            crate::text_index::Document::from_record(0, &record, &[], &Default::default(), None);
+        let indexed = crate::pack::text_index::Document::from_record(
+            0,
+            &record,
+            &[],
+            &Default::default(),
+            None,
+        );
         assert!(indexed.address_numbers.is_empty());
         assert!(indexed.streets.is_empty());
         assert!(indexed.context_text.contains("seattle"));
@@ -2096,8 +2102,8 @@ mod tests {
         );
         let searcher = crate::search::TextSearcher::open(&root).unwrap();
         let reader = Arc::new(crate::pack::Reader::open(&root).unwrap());
-        let index = crate::text_index::open_text_index(reader.container()).unwrap();
-        let source = crate::structured::keys::KeySource::open(reader, &index).unwrap();
+        let index = crate::pack::text_index::open_text_index(reader.container()).unwrap();
+        let source = crate::search::structured::keys::KeySource::open(reader, &index).unwrap();
         assert!(source.keys(0).unwrap().streets.is_empty());
         let hits = searcher
             .places()

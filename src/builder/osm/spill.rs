@@ -9,25 +9,21 @@ use crate::{
     builder::places::{Identity, Place},
     country::CountryCode,
     extsort::Spill,
+    geo::{COORDINATE_SCALE, line_parts},
     record::{
         AddressComponents, AddressRecord, Brand, Building, Contact, DerivedSourceProvenance,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, ObjectType, PlaceRecord, PoiDetails, PoiRecord, PostcodeRecord,
         Prominence, Record, RoadClass, SourceProvenance, StreetRecord,
     },
-    util::{
-        codec::{
-            Delta, get_bytes, get_delta, get_entrances, get_front, get_i64, get_opt_extent,
-            get_opt_string, get_string, get_u8, get_u32, get_u64, put_bytes, put_delta,
-            put_entrances, put_front, put_i64, put_opt_extent, put_opt_str, put_str, put_u64,
-        },
-        geo::line_parts,
+    util::codec::{
+        Delta, get_bytes, get_delta, get_entrances, get_front, get_i64, get_opt_extent,
+        get_opt_string, get_string, get_u8, get_u32, get_u64, put_bytes, put_delta, put_entrances,
+        put_front, put_i64, put_opt_extent, put_opt_str, put_str, put_u64,
     },
 };
 
 use super::{book::Entry, boundary::ContextOrigin, checkpoint::put_f64};
-
-const COORDINATE_SCALE: f64 = 10_000_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WayKind {
@@ -280,7 +276,7 @@ const PENDING_BUILDING_NAME: u8 = 32;
 
 impl PendingAddress {
     pub(super) fn new(record: &AddressRecord, seq: u64, dataset: u32) -> Result<Self> {
-        let point = crate::util::geo::point_lon_lat(&record.geometry)
+        let point = crate::geo::point_lon_lat(&record.geometry)
             .ok_or_else(|| Error::BadGeometry(format!("address {} has no point", record.id())))?;
         debug_assert!(!record.disputed && record.street_postcodes.is_empty());
         let source = Source {
@@ -317,7 +313,7 @@ impl PendingAddress {
             &mut order,
             address
                 .subject()
-                .and_then(crate::text_index::street_search_text)
+                .and_then(crate::pack::text_index::street_search_text)
                 .as_deref(),
         );
         let street_len = order.len();
@@ -337,7 +333,7 @@ impl PendingAddress {
             put_order_text(&mut order, Some(area));
         }
         let group_len = order.len();
-        let base = crate::text_index::base_house_number(&address.number).unwrap_or(u32::MAX);
+        let base = crate::pack::text_index::base_house_number(&address.number).unwrap_or(u32::MAX);
         order.extend_from_slice(&base.to_be_bytes());
         put_order_text(&mut order, Some(&address.number));
         put_order_text(&mut order, address.unit.as_deref());
@@ -416,7 +412,7 @@ impl PendingAddress {
         let fields = self.fields();
         let normalized = |value: Option<&str>| value.and_then(crate::util::fold::search_key);
         let mut key = self.order[CELL_KEY_LEN..self.street_len].to_vec();
-        let base = crate::text_index::base_house_number(fields.number).unwrap_or(u32::MAX);
+        let base = crate::pack::text_index::base_house_number(fields.number).unwrap_or(u32::MAX);
         key.extend_from_slice(&base.to_be_bytes());
         put_order_text(&mut key, normalized(Some(fields.number)).as_deref());
         put_order_text(&mut key, normalized(fields.unit).as_deref());
@@ -444,7 +440,7 @@ impl PendingAddress {
             dataset: self.source.dataset,
             postcode: fields
                 .postcode
-                .and_then(crate::text_index::compact_postcode)
+                .and_then(crate::pack::text_index::compact_postcode)
                 .map(|postcode| hash(postcode.as_bytes())),
             locality: locality.map(|locality| hash(locality.as_bytes())),
             areas: (!areas.is_empty()).then(|| hash(&areas)),
@@ -844,7 +840,7 @@ impl PendingNamed {
         let mut order = Vec::new();
         put_order_text(
             &mut order,
-            crate::text_index::street_search_text(&record.name).as_deref(),
+            crate::pack::text_index::street_search_text(&record.name).as_deref(),
         );
         let name_len = order.len();
         order.extend_from_slice(&point_key(record.representative_point)?.to_be_bytes());
@@ -1339,7 +1335,7 @@ pub(super) fn encode_record(out: &mut Vec<u8>, record: &Record) {
             out.push(record.prominence.to_byte());
             out.push(record.prominence.importance);
             put_u64(out, record.wikidata.map_or(0, u64::from));
-            crate::records::put_aliases(out, &record.aliases, &record.gers_aliases)
+            crate::pack::records::put_aliases(out, &record.aliases, &record.gers_aliases)
                 .expect("an alias is an OSM object the builder merged");
             put_opt_str(out, record.brand.as_ref().map(|brand| brand.name.as_str()));
             put_u64(
@@ -1454,7 +1450,7 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
             let location_precision = decode_precision(input)?;
             let prominence = Prominence::from_byte(get_u8(input)?, get_u8(input)?);
             let wikidata = spilled_item(input)?;
-            let (aliases, gers_aliases) = crate::records::aliases_field(input)?;
+            let (aliases, gers_aliases) = crate::pack::records::aliases_field(input)?;
             let record = PoiRecord {
                 name,
                 alt_names,

@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{self, Accuracy, ForwardFeature, Highlight, PartMatch, QueryMatch, ReverseFeature},
     compat::{self, PlaceInTown, encode_parts},
-    iso,
+    geo::haversine_m,
     record::{Contact, Layer},
-    util::geo::haversine_m,
+    util::iso,
 };
 
 use super::{

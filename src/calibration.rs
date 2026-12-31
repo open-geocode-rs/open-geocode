@@ -7,15 +7,17 @@ use xxhash_rust::xxh3::xxh3_64_with_seed;
 use crate::util::random::SplitMix64;
 use crate::{
     builder::addresses::{AddressFile, read_file},
-    confidence::{Example, Model},
     error::{Error, Result},
-    pack,
-    rank::{self, Ranker},
+    geo::{haversine_m, point_lon_lat, quantize},
+    pack::{self, text_index::street_search_text},
     record::{AddressRecord, Layer},
-    search::{TextSearchHit, TextSearchOptions, TextSearcher, confidence_eligible},
-    text_index::street_search_text,
-    util::geo::{haversine_m, quantize},
-    util::{fold::search_key, geo::point_lon_lat},
+    search::{
+        TextSearchHit, TextSearchOptions, TextSearcher,
+        confidence::{Example, Model},
+        confidence_eligible,
+        rank::{self, Ranker},
+    },
+    util::fold::search_key,
 };
 
 mod variant;

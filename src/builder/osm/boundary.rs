@@ -17,22 +17,19 @@ use crate::geo::point_geometry;
 use crate::{
     builder::report::BuilderReport,
     country::CountryCode,
-    enclosing::AreaTags,
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
+    geo::{EARTH_RADIUS_M, point_lon_lat},
     memory::MemoryBudget,
-    pack::RowIndex,
-    record::chain::{ChainArea, name_chain},
-    record::context::{AdminContextTuple, RecordContext},
+    pack::{RowIndex, enclosing::AreaTags},
     record::{
         ADMIN_LEVEL, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, Prominence,
-        Record, SourceProvenance, place_rank,
+        Record, SourceProvenance,
+        chain::{ChainArea, name_chain},
+        context::{AdminContextTuple, RecordContext},
+        place_rank,
     },
-    util::{
-        fold::search_key,
-        geo::{EARTH_RADIUS_M, point_lon_lat},
-        text::normalize_for_compare,
-    },
+    util::{fold::search_key, text::normalize_for_compare},
 };
 
 use super::{
@@ -1363,7 +1360,7 @@ impl BoundaryIndex {
             })
             .filter(move |dot| dot.country == country)
             .filter_map(move |dot| {
-                let distance = crate::util::geo::haversine_m(lon, lat, dot.point[0], dot.point[1]);
+                let distance = crate::geo::haversine_m(lon, lat, dot.point[0], dot.point[1]);
                 let share = distance / dot.reach_m;
                 (share <= 1.0).then_some((dot, share))
             })

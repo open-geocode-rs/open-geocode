@@ -20,8 +20,8 @@ use crate::{
         native,
         route::{self, Corridor},
     },
+    geo::{METRES_PER_DEGREE, haversine_m},
     http::server::AppState,
-    util::geo::{METRES_PER_DEGREE, haversine_m},
 };
 
 const MAX_PAGE_SIZE: i64 = 20;

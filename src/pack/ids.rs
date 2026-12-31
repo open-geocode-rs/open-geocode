@@ -11,9 +11,8 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ScratchFile, Spill, flushed},
-    pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
+    pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild, records},
     record::ObjectType,
-    records,
     util::{
         bits::width,
         codec::{get_u64, put_u64},
@@ -434,13 +433,13 @@ mod tests {
 
     use crate::geo::point_geometry;
     use crate::{
+        geo::line_geometry,
         pack::Reader,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, PlaceLayer, PlaceRecord,
             PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord,
         },
         test_support::TempDir,
-        util::geo::line_geometry,
     };
 
     use super::*;

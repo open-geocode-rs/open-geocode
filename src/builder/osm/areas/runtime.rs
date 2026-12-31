@@ -12,6 +12,7 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
+    geo::{EARTH_RADIUS_M, haversine_m},
     memory::{MemoryBudget, Reservation},
     pack::{RowIndex, spatial_index::project_to_segment_m},
     record::{
@@ -19,10 +20,7 @@ use crate::{
         chain::{ChainArea, ChainTown, Covering, NamedTiers, TownBasis, name_chain},
     },
     search::structured::{box_rows, cell, ring},
-    util::{
-        codec::{get_u64, put_u64, read_u32_le, read_u64_le},
-        geo::{EARTH_RADIUS_M, haversine_m},
-    },
+    util::codec::{get_u64, put_u64, read_u32_le, read_u64_le},
 };
 
 use super::{super::containment::fixed, AtomBlock, AtomFiles, reserve};

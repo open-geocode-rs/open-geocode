@@ -48,7 +48,7 @@ impl PlusCode {
             let country = country
                 .code
                 .as_deref()
-                .and_then(crate::iso::alpha3)
+                .and_then(crate::util::iso::alpha3)
                 .unwrap_or(&country.name);
             let label = [Some(town.name.as_str()), region.as_deref(), Some(country)]
                 .into_iter()
@@ -298,7 +298,7 @@ impl AddressDescriptor {
                     place_id,
                     display_name: LocalizedText::named(found, language),
                     types: Kind::of(found).types(),
-                    straight_line_distance_meters: crate::util::geo::haversine_m(
+                    straight_line_distance_meters: crate::geo::haversine_m(
                         point[0], point[1], lon, lat,
                     ),
                 }

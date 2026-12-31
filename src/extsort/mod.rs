@@ -58,7 +58,7 @@ pub trait Spill: Sized {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortStats {
     pub items: u64,
     pub runs: u64,

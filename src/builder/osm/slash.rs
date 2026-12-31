@@ -1,6 +1,5 @@
 use crate::{
-    builder::report::SlashNumberCounts, error::Result, record::AddressComponents,
-    util::geo::haversine_m,
+    builder::report::SlashNumberCounts, error::Result, geo::haversine_m, record::AddressComponents,
 };
 
 use super::spill::{AddressBookRow, PendingAddress};

@@ -18,12 +18,9 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill},
-    geo::dequantize,
+    geo::{EARTH_RADIUS_M, dequantize},
     pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
-    util::{
-        codec::{get_u64, put_u64, read_u64_le},
-        geo::EARTH_RADIUS_M,
-    },
+    util::codec::{get_u64, put_u64, read_u64_le},
 };
 
 pub(crate) const SECTION: &str = "places/prefix_lists";
@@ -492,8 +489,8 @@ impl PrefixLists {
 mod tests {
     use super::*;
     use crate::{
-        container::Writer, extsort::ExternalSorter, memory::MemoryBudget, test_support::TempDir,
-        util::geo::haversine_m,
+        container::Writer, extsort::ExternalSorter, geo::haversine_m, memory::MemoryBudget,
+        test_support::TempDir,
     };
 
     fn listed(importance: u8, record: RowIndex, names: &[&str], point: [f64; 2]) -> Vec<Listed> {

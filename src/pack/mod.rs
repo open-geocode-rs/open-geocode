@@ -19,25 +19,22 @@ use crate::country::CountryCode;
 use crate::geo::Extent;
 use crate::{
     container::{self, Container},
-    context::TupleWriter,
-    enclosing::AreaTags,
     extsort::{CheckpointDirectory, Scratch, ScratchFile},
     feature_properties::ContextArea,
     memory::{MAX_DERIVED_BUDGET_BYTES, MemoryBudget},
+    pack::{context::TupleWriter, enclosing::AreaTags, text_index::PostcodeAreas},
     parse::lattice::dictionary::{Builder, RecordNames},
-    record::chain::{ChainTown, Covering, name_chain},
-    record::labels,
     record::{
         InterpolationRecord, Layer, PlaceLayer, Prominence, Record, RejectedRecord, StreetRecord,
-        place_rank,
+        chain::{ChainTown, Covering, name_chain},
+        labels, place_rank,
     },
-    text_index::PostcodeAreas,
 };
 use records::ContextRef;
 
 pub use crate::{
+    pack::records::{ContextRecord, Point, PointPrecision, Source, Summary},
     record::context::{AdminContextTuple, RecordContext},
-    records::{ContextRecord, Point, PointPrecision, Source, Summary},
 };
 
 pub use crate::record::RowIndex;
@@ -1343,7 +1340,7 @@ struct SealCounts {
     context_tuple_count: u64,
     layer_counts: BTreeMap<String, u64>,
     document_count: u64,
-    spatial: Option<spatial_index::Commit>,
+    spatial: Option<SpatialManifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1446,7 +1443,6 @@ impl Sealing {
             ));
         }
         let counts = &self.counts;
-        let spatial = counts.spatial.clone().unwrap_or_default();
         let manifest = Manifest {
             schema_version: PACK_SCHEMA_VERSION,
             crate_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1459,12 +1455,7 @@ impl Sealing {
             string_count: counts.string_count,
             context_tuple_count: counts.context_tuple_count,
             text_document_count: counts.document_count,
-            spatial: SpatialManifest {
-                point_count: spatial.point_count,
-                line_count: spatial.line_count,
-                block_count: spatial.block_count,
-                context_point_count: spatial.context_point_count,
-            },
+            spatial: counts.spatial.clone().unwrap_or_default(),
         };
         self.pack.add(
             MANIFEST_SECTION,

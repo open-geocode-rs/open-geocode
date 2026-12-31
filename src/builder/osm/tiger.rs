@@ -23,11 +23,14 @@ use crate::{
     builder::progress::Progress,
     error::{Error, IoPathExt, Result},
     memory::{MemoryBudget, Reservation},
-    pack::{self, lookup_tables::CancelCheck},
+    pack::{
+        self,
+        lookup_tables::CancelCheck,
+        spatial_index,
+        tiger::{self, Range},
+    },
     record::Layer,
     search::road,
-    spatial_index,
-    tiger::{self, Range},
     util::ordered::{Limits, map_admitted},
 };
 

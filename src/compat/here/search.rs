@@ -12,11 +12,10 @@ use crate::{
         SearchType,
     },
     compat::{Args, decode_id, native},
-    http::bounds::MAX_SEARCH_LIMIT,
-    http::server::AppState,
+    geo::{EARTH_RADIUS_M, haversine_m},
+    http::{bounds::MAX_SEARCH_LIMIT, server::AppState},
     record::Layer,
-    util::geo::haversine_m,
-    util::{fold::search_key, geo::EARTH_RADIUS_M},
+    util::fold::search_key,
 };
 
 use super::{
@@ -152,8 +151,9 @@ impl Qualified {
     fn country_code(&self) -> Option<&'static str> {
         let country = self.country.as_deref()?.trim();
         match country.len() {
-            2 => crate::iso::alpha3(&country.to_ascii_uppercase()).and_then(crate::iso::alpha2_of),
-            3 => crate::iso::alpha2_of(country),
+            2 => crate::util::iso::alpha3(&country.to_ascii_uppercase())
+                .and_then(crate::util::iso::alpha2_of),
+            3 => crate::util::iso::alpha2_of(country),
             _ => None,
         }
     }
@@ -812,7 +812,10 @@ impl Near {
         match &self.area {
             Some(Area::Countries(countries)) => {
                 let asked = |code: &str| countries.contains(&code);
-                let country = item.address.country_code.and_then(crate::iso::alpha2_of);
+                let country = item
+                    .address
+                    .country_code
+                    .and_then(crate::util::iso::alpha2_of);
                 country.is_some_and(asked) || crate::compat::in_territory(common, asked)
             }
             Some(Area::Bbox([west, south, east, north])) => item.position.is_some_and(|point| {

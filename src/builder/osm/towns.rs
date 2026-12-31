@@ -7,8 +7,9 @@ use rayon::prelude::*;
 use rstar::{RTree, primitives::GeomWithData};
 
 use crate::{
-    error::Result, parse::lattice::dictionary_key, util::geo::METRES_PER_DEGREE,
-    util::geo::haversine_m,
+    error::Result,
+    geo::{METRES_PER_DEGREE, haversine_m},
+    parse::lattice::dictionary_key,
 };
 
 use super::{boundary::TownDot, checkpoint::NamedPoint};
