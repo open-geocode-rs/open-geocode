@@ -26,12 +26,11 @@ use self::{
     places::{PlaceTable, PlaceTableWriter, encode_cells},
 };
 use crate::{
-    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
     extsort::{ExternalSorter, Sorted, Spill},
     memory::{Budget, Reservation},
-    pack::{self, Content, NewSection},
+    pack::{self, Content, NewSection, finishing::Work},
     util::{
         codec::{get_bytes, put_bytes},
         ordered::map_in_order,

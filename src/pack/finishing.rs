@@ -12,7 +12,9 @@ use crate::{
     extsort::{ExternalSorter, Scratch, Spill},
     ids,
     memory::Budget,
-    pack::{self, BuildStats, Merging, NewSection, SealedPack, places},
+    pack::{
+        self, BuildStats, InGeneration, Manifest, Merging, NewSection, SealedPack, Writer, places,
+    },
     records,
     search::{famed, prefix_lists, structured},
     text_index::{MergedFiles, open_text_index},
@@ -203,6 +205,27 @@ impl Lookups {
         let path = sealed.path();
         let fingerprint = Container::open(&path)?.fingerprint();
         self.places.write(&places::sidecar_path(&path), fingerprint)
+    }
+}
+
+impl InGeneration<Writer> {
+    pub fn finish(self) -> Result<Manifest> {
+        let scratch = Arc::clone(self.scratch());
+        let memory = Arc::clone(&self.memory);
+        let sorter_bytes = self.sorter_bytes;
+        let (mut sealed, mut stats) = self.seal()?;
+        let lookups = Lookups::read(
+            &sealed.path(),
+            None,
+            &Work {
+                scratch: &scratch,
+                memory: &memory,
+                sorter_bytes,
+                check: &|| scratch.check_cancelled(),
+            },
+        )?;
+        lookups.add_to(&mut sealed, &mut stats, Vec::new(), Vec::new())?;
+        sealed.publish()
     }
 }
 

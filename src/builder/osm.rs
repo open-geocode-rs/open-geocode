@@ -59,7 +59,6 @@ use crate::{
     alloc,
     builder::{
         addresses::{self, AddressFile, AddressSource},
-        finishing::{self, Halt, Lookups, Work},
         places::{Identity, Place, overture},
         plan::{
             BuildPlan, ItemCounts, Scanned, StaffedPlan, WORKER_BYTES, Workers, plan_build_holding,
@@ -77,11 +76,13 @@ use crate::{
         AdmittedSort, ExternalSorter, IndexedSpool, MergeRange, RangeMemory, RangedSort, RunState,
         Scratch, ScratchFile, Sorted, SorterState, Spill, Spool, SpoolFile,
     },
+    feature_properties::DISPUTED_HOUSE_RADIUS_M,
     memory::{Budget, Reservation},
     pack::{
         AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Content, Generation, InGeneration, NewSection,
         REJECTIONS_FILE, RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack, Sealing,
         Writer, WriterOptions,
+        finishing::{self, Halt, Lookups, Work},
     },
     parse::lattice::{
         dictionary_key,
@@ -3784,8 +3785,6 @@ fn join_streets(
 }
 
 const REPEATED_HOUSE_RADIUS_M: f64 = 100.0;
-
-pub(crate) const DISPUTED_HOUSE_RADIUS_M: f64 = 1_000.0;
 
 const DROPPED: u64 = 0;
 const DISPUTED: u64 = 1;

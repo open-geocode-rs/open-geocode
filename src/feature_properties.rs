@@ -1,7 +1,4 @@
-use crate::{
-    builder::osm::DISPUTED_HOUSE_RADIUS_M, text_index::compact_postcode, util::fold::search_key,
-    util::geo::haversine_m,
-};
+use crate::{text_index::compact_postcode, util::fold::search_key, util::geo::haversine_m};
 use std::collections::BTreeMap;
 
 pub use crate::record::chain::AreaSource;
@@ -262,6 +259,8 @@ pub struct HierarchyArea {
     #[schema(value_type = Vec<String>, example = json!(["district"]))]
     pub tiers: Vec<&'static str>,
 }
+
+pub(crate) const DISPUTED_HOUSE_RADIUS_M: f64 = 1_000.0;
 
 pub(crate) struct House {
     key: (String, String, Option<String>),

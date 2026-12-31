@@ -18,11 +18,10 @@ use super::{
     without_words_of_kind,
 };
 use crate::{
-    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, ScratchFile, Spill, Spool},
-    pack::{self, Content, NewSection, RowIndex},
+    pack::{self, Content, NewSection, RowIndex, finishing::Work},
     parse::lattice::{automaton_builder, other_forms},
     util::{
         codec::{get_str, get_u64, put_str, put_u64, read_u64_le},

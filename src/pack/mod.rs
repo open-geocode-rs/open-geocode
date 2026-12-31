@@ -46,6 +46,7 @@ pub use crate::record::RowIndex;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
+pub(crate) mod finishing;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod ids;

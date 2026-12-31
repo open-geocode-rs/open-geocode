@@ -2263,7 +2263,7 @@ Rejected.
 
 ### Imported address rows repeat, dispute or stand alone by distance
 
-Where. `find_repeated_houses`, `KeptHouses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
+Where. `find_repeated_houses`, `KeptHouses` and `REPEATED_HOUSE_RADIUS_M` in `src/builder/osm.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/feature_properties.rs`.
 
 One record answers for one house.
 An imported row within 100 m of a kept address of its house agrees with it and is dropped.
@@ -2726,7 +2726,7 @@ Rejected.
 
 ### The steps after the last record run side by side
 
-Where. `Halt::side_by_side` and `Lookups::read` in `src/builder/finishing.rs`; `Run::finish` in `src/builder/osm.rs`.
+Where. `Halt::side_by_side` and `Lookups::read` in `src/pack/finishing.rs`; `Run::finish` in `src/builder/osm.rs`.
 
 Once the records are written nothing changes them, and every later step only reads them.
 Training the address parser, the structured index, the record ids, the prefix lists, the famed list, the place table and the Census sections therefore run at once.
@@ -2750,7 +2750,7 @@ The new build also had the Census columns, the block reads of address files and 
 
 ### The place table is written once, when the Pack is whole
 
-Where. `Lookups::add_to` in `src/builder/finishing.rs`.
+Where. `Lookups::add_to` in `src/pack/finishing.rs`.
 
 The table is tied to the fingerprint of its Pack, and each section added changes the fingerprint.
 The build reads the places beside the other last steps and writes the table after the last section.
@@ -4416,7 +4416,7 @@ Provid
 
 ### One house, many copies, merged within 1000 metres
 
-Where. `House::is_same` and `one_per_house` in `src/http/house.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
+Where. `House::is_same` and `DISPUTED_HOUSE_RADIUS_M` in `src/feature_properties.rs`; `one_per_house` in `src/http/house.rs`.
 
 Sources place one house at its door, its parcel or its building's middle, which on a large building or lot is a few hundred metres apart.
 Two copies with the same street, number and unit within DISPUTED_HOUSE_RADIUS_M (1000 m) are one house.
