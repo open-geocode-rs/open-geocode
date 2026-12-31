@@ -11,7 +11,7 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ScratchFile, Spill, flushed},
-    pack::{self, Content, NewSection, RowIndex, finishing::Work},
+    pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
     record::ObjectType,
     records,
     util::{
@@ -131,8 +131,8 @@ pub fn parse(id: &str) -> Result<Option<RecordId<'_>>> {
     }))
 }
 
-pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
-    let section = build(pack.records(), work)?;
+pub(crate) fn section(pack: &pack::Reader, section_build: &SectionBuild<'_>) -> Result<NewSection> {
+    let section = build(pack.records(), section_build)?;
     Ok(NewSection {
         name: SECTION.into(),
         version: VERSION,
@@ -171,11 +171,11 @@ impl Spill for Catalogued {
     }
 }
 
-fn build(records: &records::Reader, work: &Work<'_>) -> Result<ScratchFile> {
-    let scratch = work.scratch;
+fn build(records: &records::Reader, section_build: &SectionBuild<'_>) -> Result<ScratchFile> {
+    let scratch = section_build.scratch;
     let blocks = records.block_count();
-    let mut ids = work.sorter(LABEL);
-    work.over_blocks(
+    let mut ids = section_build.sorter(LABEL);
+    section_build.over_blocks(
         records,
         |block, out| {
             out.extend(records.block_ids(block)?.into_iter().filter_map(|id| {

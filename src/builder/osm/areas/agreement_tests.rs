@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::{
-    api::{Accuracy, AreaSource, Common, ForwardFeature},
+    api::{
+        Accuracy, AreaSource, Common, Contexts, ForwardFeature, forward_feature, reverse_collection,
+    },
     builder::{
         BuildOsmOptions,
         addresses::{AddressFile, AddressFiles, AddressSource},
@@ -22,8 +24,7 @@ use crate::{
     limits::Limits,
     pack::Reader,
     record::{Layer, PlaceLayer, Record, RowIndex, chain::Covering},
-    response::{Contexts, forward_feature, reverse_collection},
-    reverse::{GeocodeOptions, PackReverseGeocoder},
+    reverse::{PackReverseGeocoder, ReverseOptions},
     runtime::build_router,
     search::{AddressGeocodeOptions, TextSearcher},
     test_support::TempDir,
@@ -282,9 +283,9 @@ fn located(point: [f64; 2], layer: Option<Layer>) -> Common {
 fn nearest(point: [f64; 2], layer: Option<Layer>) -> Option<Common> {
     let response = DRAWN
         .reverse
-        .reverse(GeocodeOptions {
+        .reverse(ReverseOptions {
             layer,
-            ..GeocodeOptions::at(point[0], point[1])
+            ..ReverseOptions::at(point[0], point[1])
         })
         .expect("reverse");
     let mut answer = reverse_collection(&DRAWN.pack, &response).expect("reverse answer");

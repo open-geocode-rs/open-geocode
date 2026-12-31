@@ -1700,8 +1700,9 @@ mod tests {
     fn build(records: &[Record]) -> (TempDir, Reader, Commit) {
         let root = TempDir::new("spatial");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
-        let mut writer = records::Writer::create(&scratch, &crate::memory::Budget::unlimited())
-            .expect("records");
+        let mut writer =
+            records::Writer::create(&scratch, &crate::memory::MemoryBudget::unlimited())
+                .expect("records");
         let mut spatial = Writer::new(&scratch).expect("spatial");
         for record in records {
             let id = writer.write(record, None).expect("write");

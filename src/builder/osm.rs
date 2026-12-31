@@ -69,20 +69,20 @@ use crate::{
             BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, QRankReport, ReportInput,
             ResumeReport, SlashNumberCounts, SorterReport, StageReport, TimezoneReport,
         },
-        resume::{self, FORMAT_VERSION, FileStamp, Fingerprint, Found, Leftover, Manifest},
+        resume::{self, FORMAT_VERSION, FileStamp, Fingerprint, Found, Leftover, ResumeManifest},
     },
     enclosing::AreaTags,
     extsort::{
         AdmittedSort, ExternalSorter, IndexedSpool, MergeRange, RangeMemory, RangedSort, RunState,
         Scratch, ScratchFile, Sorted, SorterState, Spill, Spool, SpoolFile,
     },
-    feature_properties::DISPUTED_HOUSE_RADIUS_M,
-    memory::{Budget, Reservation},
+    house::DISPUTED_HOUSE_RADIUS_M,
+    memory::{MemoryBudget, Reservation},
     pack::{
         AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Content, Generation, InGeneration, NewSection,
         REJECTIONS_FILE, RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack, Sealing,
         Writer, WriterOptions,
-        finishing::{self, Halt, Lookups, Work},
+        lookup_tables::{self, Halt, LookupTables, SectionBuild},
     },
     parse::lattice::{
         dictionary_key,
@@ -342,7 +342,7 @@ struct Run<'a> {
     options: &'a BuildOsmOptions,
     plan: BuildPlan,
     budget: usize,
-    memory: Arc<Budget>,
+    memory: Arc<MemoryBudget>,
     scratch: Arc<Scratch>,
     progress: Progress,
     fingerprint: Fingerprint,
@@ -1111,7 +1111,7 @@ impl<'a> Run<'a> {
         typed_queries: TypedQueriesCorpus,
         found: &Found,
     ) -> Result<InGeneration<(Self, Stage)>> {
-        let manifest: Manifest<Box<State>> = resume::read_manifest(found)?;
+        let manifest: ResumeManifest<Box<State>> = resume::read_manifest(found)?;
         if options.overture {
             fingerprint.overture =
                 Some(manifest.fingerprint.overture.clone().ok_or_else(|| {
@@ -2611,7 +2611,7 @@ impl<'a> Run<'a> {
             sealed,
             report,
         };
-        let manifest = Manifest {
+        let manifest = ResumeManifest {
             format: FORMAT_VERSION,
             stage,
             fingerprint: self.fingerprint.clone(),
@@ -2684,27 +2684,28 @@ impl<'a> Run<'a> {
         let scratch = Arc::clone(&self.scratch);
         let path = sealed.path();
         let halt = Halt::default();
-        let check = || {
+        let check_cancelled = || {
             self.progress.check()?;
-            halt.check()
+            halt.check_cancelled()
         };
-        let (mut trained, mut lookups, mut census) = (None, None, tiger::Census::default());
+        let (mut trained, mut lookup_tables, mut census) = (None, None, tiger::Census::default());
         let mut parser_training_ms = 0;
         let mut structured = phase;
         let text = sealed.take_text();
-        let work = Work {
+        let section_build = SectionBuild {
             scratch: &scratch,
             memory: &self.memory,
             sorter_bytes: self.budget,
-            check: &check,
+            check_cancelled: &check_cancelled,
         };
-        let mut steps: Vec<finishing::Step<'_>> = vec![Box::new(|| {
-            lookups = Some(Lookups::read(&path, text, &work)?);
+        let mut steps: Vec<lookup_tables::Step<'_>> = vec![Box::new(|| {
+            lookup_tables = Some(LookupTables::build(&path, text, &section_build)?);
             Ok(())
         })];
         if self.options.tiger {
             steps.push(Box::new(|| {
-                census = tiger::Census::read(&path, &self.options.pack, &self.memory, &check)?;
+                census =
+                    tiger::Census::read(&path, &self.options.pack, &self.memory, &check_cancelled)?;
                 Ok(())
             }));
         }
@@ -2715,7 +2716,7 @@ impl<'a> Run<'a> {
                     sampler,
                     &self.typed_queries,
                     &readings,
-                    &work,
+                    &section_build,
                 )?);
                 parser_training_ms = phase.elapsed().as_millis();
                 self.progress.finish(BuildStage::Parser);
@@ -2724,7 +2725,7 @@ impl<'a> Run<'a> {
             },
             steps,
         )?;
-        let (Some((weights, training)), Some(lookups)) = (trained, lookups) else {
+        let (Some((weights, training)), Some(lookup_tables)) = (trained, lookup_tables) else {
             return Err(Error::Inconsistent(
                 "a last build step has no result".into(),
             ));
@@ -2762,7 +2763,7 @@ impl<'a> Run<'a> {
         after.extend(census.sections);
         let datasets = census.datasets.into_iter().map(str::to_string);
         self.build.report.datasets.extend(datasets);
-        lookups.add_to(sealed, stats, before, after)?;
+        lookup_tables.add_to(sealed, stats, before, after)?;
         sample.saved = None;
         scratch.complete();
         self.progress.finish(BuildStage::StructuredIndex);
@@ -2804,7 +2805,7 @@ fn save_sorter<T: Spill + Ord + Send + Sync + 'static>(
 struct Restore<'r> {
     state: &'r State,
     scratch: &'r Arc<Scratch>,
-    memory: &'r Arc<Budget>,
+    memory: &'r Arc<MemoryBudget>,
     budget: usize,
     stopped: &'r Path,
     pack: &'r Path,
@@ -3126,8 +3127,8 @@ impl Restore<'_> {
     }
 }
 
-fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
-    let memory = Budget::new(usize::try_from(plan.memory_budget_bytes).unwrap_or(usize::MAX));
+fn budget_of(plan: &BuildPlan) -> Arc<MemoryBudget> {
+    let memory = MemoryBudget::new(usize::try_from(plan.memory_budget_bytes).unwrap_or(usize::MAX));
     memory.limit_heap(usize::try_from(plan.heap_limit_bytes()).unwrap_or(usize::MAX));
     memory.sample(&plan.resources);
     memory
@@ -3196,7 +3197,7 @@ fn place_point(pending: &PendingRecord) -> Option<(PlaceLayer, &PlaceRecord)> {
 
 fn context_sorter(
     scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     budget: usize,
 ) -> ExternalSorter<PendingRecord> {
     ExternalSorter::new(scratch, CONTEXT_RECORDS, memory, context_share(budget))
@@ -3205,7 +3206,7 @@ fn context_sorter(
 const TOWN_VOTES: &str = "town-votes";
 
 impl Sorters {
-    fn new(scratch: &Arc<Scratch>, memory: &Arc<Budget>, budget: usize) -> Result<Self> {
+    fn new(scratch: &Arc<Scratch>, memory: &Arc<MemoryBudget>, budget: usize) -> Result<Self> {
         Ok(Self {
             records: ExternalSorter::new(scratch, "records", memory, budget),
             addresses: ExternalSorter::new(scratch, "addresses", memory, budget),
@@ -3244,11 +3245,11 @@ struct Build {
     audit: Audit,
     datasets: Datasets,
     seq: u64,
-    memory: Arc<Budget>,
+    memory: Arc<MemoryBudget>,
 }
 
 impl Build {
-    fn memory(&self) -> &Arc<Budget> {
+    fn memory(&self) -> &Arc<MemoryBudget> {
         &self.memory
     }
 
@@ -3580,7 +3581,7 @@ struct AddressBook {
 }
 
 impl AddressBook {
-    fn reserve_mappings(&mut self, budget: &Arc<Budget>) -> Reservation {
+    fn reserve_mappings(&mut self, budget: &Arc<MemoryBudget>) -> Reservation {
         let mut memory = Reservation::empty(budget);
         let room = (budget.limit() / 2).saturating_sub(budget.used());
         let mapped = self
@@ -4039,7 +4040,7 @@ fn kept_house_unit([lon, lat]: [f64; 2]) -> [f64; 3] {
 fn find_repeated_houses(
     book: &BookFile<PendingAddress>,
     scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     budget: usize,
     datasets: &Datasets,
     report: &mut BuilderReport,
@@ -4455,7 +4456,7 @@ impl InputPasses {
         })
     }
 
-    fn marked(&self, memory: &Arc<Budget>, lacks: impl Fn() -> Error) -> Result<Marked> {
+    fn marked(&self, memory: &Arc<MemoryBudget>, lacks: impl Fn() -> Error) -> Result<Marked> {
         let nodes = self.saved.node_set.as_ref().ok_or_else(&lacks)?;
         let tag_ids = self.saved.tag_ids.as_ref().ok_or_else(&lacks)?;
         Ok(Marked {
@@ -4745,8 +4746,8 @@ mod tests {
         pack::{PointPrecision, Reader},
         parse::lattice::dictionary::Dictionaries,
         record::{PlaceLayer, Record},
-        reverse::{GeocodeOptions, MatchKind, PackReverseGeocoder},
-        search::{TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher},
+        reverse::{MatchKind, PackReverseGeocoder, ReverseOptions},
+        search::{TextSearchHit, TextSearchOptions, TextSearcher},
         test_support::TempDir,
     };
 
@@ -6181,7 +6182,7 @@ mod tests {
         let reverse = PackReverseGeocoder::open(TOWN.pack()).expect("reverse");
         let result = |lon, lat| {
             reverse
-                .reverse(GeocodeOptions::at(lon, lat))
+                .reverse(ReverseOptions::at(lon, lat))
                 .expect("reverse")
                 .result
                 .expect("result")
@@ -6633,7 +6634,7 @@ mod tests {
         assert!(search("Memorial Bench", None).is_empty());
 
         let suggestions = places
-            .autocomplete_text(&TextAutocompleteOptions {
+            .autocomplete_text(&TextSearchOptions {
                 query: "riverdale fa".into(),
                 limit: 5,
                 layer: None,
@@ -6646,7 +6647,7 @@ mod tests {
 
         let reverse = PackReverseGeocoder::open(TWO_COUNTRIES.pack()).expect("reverse");
         let result = reverse
-            .reverse(GeocodeOptions::at(-79.38, 43.65))
+            .reverse(ReverseOptions::at(-79.38, 43.65))
             .expect("reverse")
             .result
             .expect("result");
@@ -8844,14 +8845,14 @@ mod tests {
             .collect()
     }
 
-    fn reverse_at(lon: f64, lat: f64) -> crate::response::ReverseCollection {
+    fn reverse_at(lon: f64, lat: f64) -> crate::api::ReverseCollection {
         let pack = std::sync::Arc::new(ADMIN.pack());
         let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
             .expect("reverse reader");
         let response = geocoder
-            .reverse(crate::reverse::GeocodeOptions::at(lon, lat))
+            .reverse(crate::reverse::ReverseOptions::at(lon, lat))
             .expect("reverse lookup");
-        crate::response::reverse_collection(&pack, &response).expect("render reverse")
+        crate::api::reverse_collection(&pack, &response).expect("render reverse")
     }
 
     #[test]
@@ -8860,7 +8861,7 @@ mod tests {
         let pack = std::sync::Arc::new(ADMIN.pack());
         let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
             .expect("reverse reader");
-        let mut contexts = crate::response::Contexts::new(&pack);
+        let mut contexts = crate::api::Contexts::new(&pack);
         let holds = |outer: [f64; 4], inner: [f64; 4]| {
             outer[0] <= inner[0]
                 && outer[1] <= inner[1]
@@ -8894,13 +8895,13 @@ mod tests {
                 continue;
             };
             for layer in [Layer::District, Layer::Locality] {
-                let options = crate::reverse::GeocodeOptions {
+                let options = crate::reverse::ReverseOptions {
                     layer: Some(layer),
-                    ..crate::reverse::GeocodeOptions::at(point.lon, point.lat)
+                    ..crate::reverse::ReverseOptions::at(point.lon, point.lat)
                 };
                 let response = geocoder.reverse(options).expect("reverse lookup");
                 let answer =
-                    crate::response::reverse_collection(&pack, &response).expect("render reverse");
+                    crate::api::reverse_collection(&pack, &response).expect("render reverse");
                 for feature in answer.features {
                     let common = feature.properties.common;
                     let Some(town) = common.context.locality.as_ref() else {
@@ -9051,8 +9052,8 @@ mod tests {
         let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
             .expect("street index");
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
-        let in_language = |code: &str| crate::response::Languages::parse(code).expect("language");
-        let named = |common: &crate::response::Common| {
+        let in_language = |code: &str| crate::api::Languages::parse(code).expect("language");
+        let named = |common: &crate::api::Common| {
             (
                 common.name.clone(),
                 common.label.clone(),
@@ -9061,7 +9062,7 @@ mod tests {
         };
         let reversed = |lon: f64, lat: f64, code: &str| {
             let mut answer = reverse_at(lon, lat);
-            crate::response::localize_reverse_with_streets(
+            crate::api::localize_reverse_with_streets(
                 &pack,
                 &streets,
                 &mut answer,
@@ -9075,8 +9076,8 @@ mod tests {
                 .search(&search_options(query, 1, Some("address")))
                 .expect("search");
             let mut answer =
-                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
-            crate::response::localize_forward_with_streets(
+                crate::api::forward_collection(&pack, String::new(), hits).expect("render");
+            crate::api::localize_forward_with_streets(
                 &pack,
                 &streets,
                 &mut answer,
@@ -9128,14 +9129,9 @@ mod tests {
             .expect("street index");
         let parts = |code: &str| {
             let mut answer = reverse_at(4.002, 51.3003);
-            let languages = crate::response::Languages::parse(code).expect("language");
-            crate::response::localize_reverse_with_streets(
-                &pack,
-                &streets,
-                &mut answer,
-                &languages,
-            )
-            .expect("localize");
+            let languages = crate::api::Languages::parse(code).expect("language");
+            crate::api::localize_reverse_with_streets(&pack, &streets, &mut answer, &languages)
+                .expect("localize");
             let address = answer.features[0].properties.common.address.clone();
             (address.street, address.street_parts)
         };
@@ -9143,7 +9139,7 @@ mod tests {
             parts(""),
             (
                 Some("Station Road".to_string()),
-                Some(crate::response::StreetParts {
+                Some(crate::api::StreetParts {
                     name: "Station".to_string(),
                     kind: Some("Road".to_string()),
                     ..Default::default()
@@ -9167,15 +9163,10 @@ mod tests {
                 hit.highlights = crate::search::typed_highlights("5 Rue Neuve", &hit.record.label);
             }
             let mut answer =
-                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
-            let languages = crate::response::Languages::parse(code).expect("language");
-            crate::response::localize_forward_with_streets(
-                &pack,
-                &streets,
-                &mut answer,
-                &languages,
-            )
-            .expect("localize");
+                crate::api::forward_collection(&pack, String::new(), hits).expect("render");
+            let languages = crate::api::Languages::parse(code).expect("language");
+            crate::api::localize_forward_with_streets(&pack, &streets, &mut answer, &languages)
+                .expect("localize");
             let properties = answer.features[0].properties.clone();
             (
                 properties.common.name,
@@ -9251,14 +9242,9 @@ mod tests {
             .expect("street index");
         let named = |code: &str| {
             let mut answer = reverse_at(-0.342, 39.4602);
-            let languages = crate::response::Languages::parse(code).expect("language");
-            crate::response::localize_reverse_with_streets(
-                &pack,
-                &streets,
-                &mut answer,
-                &languages,
-            )
-            .expect("localize");
+            let languages = crate::api::Languages::parse(code).expect("language");
+            crate::api::localize_reverse_with_streets(&pack, &streets, &mut answer, &languages)
+                .expect("localize");
             let common = &answer.features[0].properties.common;
             (common.name.clone(), common.address.street.clone())
         };
@@ -9589,7 +9575,7 @@ mod tests {
         let hits = searcher
             .search(&search_options(query, 1, None))
             .expect("search");
-        let answer = crate::response::forward_collection(&ADMIN.pack(), query.to_string(), hits)
+        let answer = crate::api::forward_collection(&ADMIN.pack(), query.to_string(), hits)
             .expect("render forward");
         let properties = &answer.features[0].properties.common;
         let context = serde_json::to_value(&properties.context).expect("context json");
@@ -10383,7 +10369,7 @@ mod tests {
         fail_before(&options, Step::Contexts);
         let found = resume::find(&options.pack).expect("find");
         let manifest = found[0].manifest();
-        let mut prior: Manifest<State> = resume::read_manifest(&found[0]).expect("manifest");
+        let mut prior: ResumeManifest<State> = resume::read_manifest(&found[0]).expect("manifest");
         prior.format = FORMAT_VERSION - 1;
         let bytes = serde_json::to_vec(&prior).expect("serialize");
         fs::write(&manifest, &bytes).expect("write");

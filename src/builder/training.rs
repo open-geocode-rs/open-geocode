@@ -26,10 +26,10 @@ use crate::{
     address_template::{self, Piece},
     builder::plan::BASE_UNTRACKED_BYTES,
     extsort::{IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
-    memory::{Budget, Reservation, Spillable},
+    memory::{MemoryBudget, Reservation, Spillable},
     pack::{
         Reader, RowIndex,
-        finishing::{Check, Work},
+        lookup_tables::{CancelCheck, SectionBuild},
     },
     parse::types::Label,
     record::{AddressComponents, Layer, PlaceLayer, Record, context::AdminContextTuple},
@@ -301,7 +301,7 @@ pub fn train(
     pack: &Path,
     sample: Sampler,
     scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     sort_budget_bytes: usize,
 ) -> Result<(Option<Weights>, Report)> {
     let root = crate::pack::generation_root(pack)
@@ -313,11 +313,11 @@ pub fn train(
         sample,
         &typed_queries,
         &Readings::checked_in()?,
-        &Work {
+        &SectionBuild {
             scratch,
             memory,
             sorter_bytes: sort_budget_bytes,
-            check: &|| scratch.check_cancelled(),
+            check_cancelled: &|| scratch.check_cancelled(),
         },
     )
 }
@@ -327,11 +327,11 @@ pub(crate) fn train_with(
     sample: Sampler,
     typed_queries: &TypedQueriesCorpus,
     readings: &Readings,
-    work: &Work<'_>,
+    section_build: &SectionBuild<'_>,
 ) -> Result<(Option<Weights>, Report)> {
-    let Work {
+    let SectionBuild {
         scratch, memory, ..
-    } = *work;
+    } = *section_build;
     let started = Instant::now();
     let mut report = Report {
         rows_per_country: ROWS_PER_COUNTRY,
@@ -346,7 +346,7 @@ pub(crate) fn train_with(
     let mut tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
     let mut random = SplitMix64(SEED);
 
-    let mut shuffled = work.sorter::<Shuffled>("parse-rows");
+    let mut shuffled = section_build.sorter::<Shuffled>("parse-rows");
     let mut renderer = Renderer::new(&pack, &tagger);
     let candidates = sample.candidates(&mut random);
     let in_countries = candidates.keys().any(Option::is_some);
@@ -354,7 +354,7 @@ pub(crate) fn train_with(
     let mut countries = typed::Countries::default();
     let mut read_in = BTreeMap::<Option<CountryCode>, usize>::new();
     for (country, candidates) in candidates {
-        work.check()?;
+        section_build.check_cancelled()?;
         if country.is_none() && in_countries {
             continue;
         }
@@ -495,7 +495,7 @@ pub(crate) fn train_with(
         map_in_order(
             tasks,
             |task| {
-                work.check()?;
+                section_build.check_cancelled()?;
                 let built = task?.into_iter().map(|row| Learned {
                     lattice: TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
                     gold: row.gold,
@@ -528,7 +528,7 @@ pub(crate) fn train_with(
     let results = caches
         .par_iter()
         .enumerate()
-        .map(|(shard, cache)| cache.learn(shard, work.check))
+        .map(|(shard, cache)| cache.learn(shard, section_build.check_cancelled))
         .collect::<Result<Vec<_>>>()?;
     drop(caches);
     report.learn_seconds = results.iter().map(|(_, seconds)| seconds).sum::<f64>() / shards as f64;
@@ -627,7 +627,7 @@ impl Spill for Learned {
 
 struct LatticeCache<'a> {
     scratch: Arc<Scratch>,
-    budget: &'a Budget,
+    budget: &'a MemoryBudget,
     limit: usize,
     row_count: usize,
     reservation: Spillable,
@@ -643,7 +643,7 @@ enum Lattices {
 impl<'a> LatticeCache<'a> {
     fn new(
         scratch: &Arc<Scratch>,
-        budget: &'a Arc<Budget>,
+        budget: &'a Arc<MemoryBudget>,
         limit: usize,
         row_count: usize,
     ) -> Self {
@@ -721,7 +721,7 @@ impl Lattices {
         Ok(())
     }
 
-    fn learn(&self, shard: usize, check: Check<'_>) -> Result<(Weights, f64)> {
+    fn learn(&self, shard: usize, check_cancelled: CancelCheck<'_>) -> Result<(Weights, f64)> {
         let mut order = SplitMix64(SEED ^ shard as u64);
         let mut model = Model::from_weights(Weights::zero());
         let at = Instant::now();
@@ -730,7 +730,7 @@ impl Lattices {
             .enumerate()
         {
             if seen % LATTICE_BATCH == 0 {
-                check()?;
+                check_cancelled()?;
             }
             self.visit(index as usize, |row| {
                 model.learn(&row.lattice, &row.gold, &row.free, row.country);
@@ -2712,9 +2712,9 @@ mod tests {
         let first_row_and_slots =
             rows[0].clone().resident_bytes() + (rows.len() - 1) * std::mem::size_of::<Learned>();
         for (budget, limit, in_memory) in [
-            (Budget::unlimited(), usize::MAX, true),
-            (Budget::new(1), 1, false),
-            (Budget::unlimited(), first_row_and_slots, false),
+            (MemoryBudget::unlimited(), usize::MAX, true),
+            (MemoryBudget::new(1), 1, false),
+            (MemoryBudget::unlimited(), first_row_and_slots, false),
         ] {
             let mut cache = LatticeCache::new(&scratch, &budget, limit, rows.len());
             for row in &rows {
@@ -2750,7 +2750,7 @@ mod tests {
             country: None,
             lattice: TrainingLattice::for_training(&tagger, &tokens, &Suppression::default()),
         };
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let resident = row.clone();
         let limit = resident.resident_bytes();
         let mut first = LatticeCache::new(&scratch, &budget, limit, 1);

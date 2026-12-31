@@ -42,7 +42,7 @@ impl PlaceSearch<'_> {
                 .iter()
                 .any(|name| search_key(name) == typed))
         };
-        let fame = |hit: &TextSearchHit| -> Result<(u8, bool)> {
+        let importance_and_abroad = |hit: &TextSearchHit| -> Result<(u8, bool)> {
             Ok(records
                 .prominence(hit.record_id)?
                 .map_or((0, false), |prominence| {
@@ -76,7 +76,7 @@ impl PlaceSearch<'_> {
                 let key = (
                     Reverse(placement(&hit)?),
                     exact(&hit)?,
-                    fame(&hit)?,
+                    importance_and_abroad(&hit)?,
                     own,
                     Reverse(rank),
                 );
@@ -737,7 +737,7 @@ impl PlaceSearch<'_> {
 
     pub(super) fn qualified_pois(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         named: PoiNames,
     ) -> Result<Vec<TextSearchHit>> {
         let query = options.query.trim();
@@ -837,7 +837,7 @@ impl PlaceSearch<'_> {
                 continue;
             }
             if hits.is_empty() {
-                let local = TextAutocompleteOptions {
+                let local = TextSearchOptions {
                     query: name.to_string(),
                     limit: limit.max(32),
                     layer: Some("poi".to_string()),

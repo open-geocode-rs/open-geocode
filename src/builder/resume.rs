@@ -232,7 +232,7 @@ fn formats() -> Vec<(String, u32)> {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct Manifest<S> {
+pub struct ResumeManifest<S> {
     pub format: u32,
     pub stage: String,
     pub fingerprint: Fingerprint,
@@ -241,7 +241,7 @@ pub struct Manifest<S> {
     pub state: S,
 }
 
-pub(super) fn read_manifest<S: DeserializeOwned>(found: &Found) -> Result<Manifest<S>> {
+pub(super) fn read_manifest<S: DeserializeOwned>(found: &Found) -> Result<ResumeManifest<S>> {
     let path = found.manifest();
     let file = File::open(&path).at("failed to read the build checkpoint", &path)?;
     let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
@@ -270,7 +270,7 @@ struct ManifestReader<'a, S> {
 }
 
 impl<'de, S: Deserialize<'de>> Visitor<'de> for ManifestReader<'_, S> {
-    type Value = Manifest<S>;
+    type Value = ResumeManifest<S>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a build checkpoint")
@@ -314,7 +314,7 @@ impl<'de, S: Deserialize<'de>> Visitor<'de> for ManifestReader<'_, S> {
                 }
             }
         }
-        Ok(Manifest {
+        Ok(ResumeManifest {
             format: format.ok_or_else(|| de::Error::missing_field("format"))?,
             stage: stage.ok_or_else(|| de::Error::missing_field("stage"))?,
             fingerprint: fingerprint.ok_or_else(|| de::Error::missing_field("fingerprint"))?,

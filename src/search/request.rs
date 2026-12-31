@@ -70,7 +70,7 @@ impl Request {
             budget,
             searches: Rc::default(),
             walked: Rc::default(),
-            reads_from: crate::pack::record_store::reads(),
+            reads_from: crate::pack::records::reads(),
             known: Rc::default(),
         }
     }
@@ -111,7 +111,7 @@ impl Request {
     }
 
     pub(crate) fn read(&self) -> u64 {
-        crate::pack::record_store::reads().wrapping_sub(self.reads_from)
+        crate::pack::records::reads().wrapping_sub(self.reads_from)
     }
 
     pub(super) fn room(&self) -> usize {

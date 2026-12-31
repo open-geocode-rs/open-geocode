@@ -18,7 +18,7 @@ area:pack:
       - any-glob-to-any-file: ["src/pack/**", "src/record.rs"]
 area:api:
   - changed-files:
-      - any-glob-to-any-file: ["src/http/**", "src/response.rs", "src/address_template/**", "contract/**"]
+      - any-glob-to-any-file: ["src/http/**", "src/api.rs", "src/address_template/**", "contract/**"]
 area:ci:
   - changed-files:
       - any-glob-to-any-file: [".github/**"]

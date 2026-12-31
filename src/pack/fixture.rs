@@ -8,8 +8,8 @@ use super::{
     BuildStats, InGeneration, Manifest, Reader, RecordContext, RowIndex, SealedPack, Writer,
 };
 use crate::{
-    memory::Budget,
-    pack::finishing::Work,
+    memory::MemoryBudget,
+    pack::lookup_tables::SectionBuild,
     record::{PlaceLayer, PlaceRecord, Record, context::AdminContextTuple},
 };
 
@@ -68,17 +68,17 @@ impl PackFixture {
         let scratch = Arc::clone(self.scratch());
         let (mut sealed, _) = self.seal().expect("seal");
         let pack = Arc::new(Reader::open(sealed.path()).expect("sealed Pack"));
-        let work = Work {
+        let section_build = SectionBuild {
             scratch: &scratch,
-            memory: &Budget::unlimited(),
+            memory: &MemoryBudget::unlimited(),
             sorter_bytes: usize::MAX,
-            check: &|| Ok(()),
+            check_cancelled: &|| Ok(()),
         };
         let index = crate::text_index::open_text_index(pack.container()).expect("text index");
         let files = sealed.generation().join("structured");
-        let mut sections =
-            crate::structured::sections(&pack, &index, &files, &work).expect("street index");
-        sections.push(super::ids::section(&pack, &work).expect("ids"));
+        let mut sections = crate::structured::sections(&pack, &index, &files, &section_build)
+            .expect("street index");
+        sections.push(super::ids::section(&pack, &section_build).expect("ids"));
         drop((index, pack));
         sealed.add_sections(sections).expect("sections");
         sealed

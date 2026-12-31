@@ -16,7 +16,7 @@ use super::{Engine, Footprint, assets, encode_rows, query, read_places};
 use crate::{
     error::{BuildCancelled, Result},
     extsort::{Owner, Scratch},
-    memory::Budget,
+    memory::MemoryBudget,
     resources,
 };
 
@@ -37,7 +37,7 @@ impl EarlyQuery {
         release: String,
         cache: PathBuf,
         scratch: &Arc<Scratch>,
-        memory: &Arc<Budget>,
+        memory: &Arc<MemoryBudget>,
         allowance: EarlyAllowance,
         footprint: Footprint,
     ) -> Option<Self> {

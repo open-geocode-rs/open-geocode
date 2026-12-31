@@ -2,7 +2,7 @@ use std::{alloc::System, hint::black_box, sync::Mutex};
 
 use open_geocode::{
     alloc::{self, CountingAlloc},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     resources::Resources,
 };
 
@@ -16,7 +16,7 @@ fn heap_nobody_reserved_makes_the_budget_refuse_past_its_heap_limit() {
     let _alone = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let budget = Budget::new(1 << 30);
+    let budget = MemoryBudget::new(1 << 30);
     let live = alloc::live_bytes().expect("counted");
     budget.limit_heap(live + (64 << 20));
     let mut held = Reservation::empty(&budget);
@@ -32,7 +32,7 @@ fn a_sample_with_more_room_never_lifts_the_explicit_heap_limit() {
     let _alone = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let budget = Budget::new(1 << 30);
+    let budget = MemoryBudget::new(1 << 30);
     let live = alloc::live_bytes().expect("counted");
     budget.limit_heap(live + (64 << 20));
     budget.sample(&Resources {

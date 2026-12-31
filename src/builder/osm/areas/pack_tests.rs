@@ -120,7 +120,7 @@ pub(in super::super) fn load_fixture(
         &[footprint],
         &Footprint::default(),
         &options.admin_areas,
-        &Budget::unlimited(),
+        &MemoryBudget::unlimited(),
         &Progress::new(options.observer, options.cancel),
         false,
     )
@@ -145,7 +145,7 @@ struct World {
 
 fn footprint_from_cells(cells: impl IntoIterator<Item = u32>) -> Footprint {
     let mut footprint = Footprint::default();
-    let mut memory = Reservation::empty(&Budget::unlimited());
+    let mut memory = Reservation::empty(&MemoryBudget::unlimited());
     footprint
         .extend_tracked(cells, &mut memory, false)
         .expect("record fixture cells");
@@ -1141,13 +1141,13 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
         &footprints,
         &Footprint::default(),
         &pin,
-        &Budget::unlimited(),
+        &MemoryBudget::unlimited(),
         &progress,
         false,
     )
     .expect("load the reference area geometry");
     let workspace = usize::try_from(2 * block.decoded_bytes + block.bytes).expect("workspace");
-    let budget = Budget::new(workspace.max(reference.memory.bytes()));
+    let budget = MemoryBudget::new(workspace.max(reference.memory.bytes()));
     load(
         &cache,
         &footprints,

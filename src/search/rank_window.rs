@@ -552,7 +552,7 @@ pub(super) fn document_records(
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RankKey {
-    fame: u64,
+    importance: u64,
     pub(super) house_level: bool,
     pub(super) postcode_agreement: u8,
     pub(super) stated: bool,
@@ -569,7 +569,7 @@ pub(super) struct RankKey {
 impl RankKey {
     pub(super) fn text(text_score: Score) -> Self {
         Self {
-            fame: 0,
+            importance: 0,
             house_level: true,
             postcode_agreement: 0,
             stated: true,
@@ -586,7 +586,7 @@ impl RankKey {
 
     fn cmp_evidence(&self, other: &Self) -> std::cmp::Ordering {
         (
-            self.fame,
+            self.importance,
             self.house_level,
             self.postcode_agreement,
             self.stated,
@@ -595,7 +595,7 @@ impl RankKey {
             self.text_score,
         )
             .partial_cmp(&(
-                other.fame,
+                other.importance,
                 other.house_level,
                 other.postcode_agreement,
                 other.stated,
@@ -654,7 +654,7 @@ pub(super) struct Renown {
     band: u8,
     fame_tier: Reverse<u8>,
     own_name: Reverse<bool>,
-    fame: Reverse<Prominence>,
+    prominence: Reverse<Prominence>,
 }
 
 impl Queries<'_> {
@@ -667,16 +667,16 @@ impl Queries<'_> {
         let names = self.own_names(hit.record_id)?;
         let own = names.first().is_some_and(|name| name == key)
             && search_key(&hit.record.name).as_deref() == Some(key);
-        let fame = self
+        let prominence = self
             .pack
             .hydrated(hit.record_id)?
             .prominence
             .unwrap_or_default();
         Ok(Renown {
             band: focus_band_of(focus, hit.record.point),
-            fame_tier: Reverse(fame.importance / FAME_TIER),
+            fame_tier: Reverse(prominence.importance / FAME_TIER),
             own_name: Reverse(own),
-            fame: Reverse(fame),
+            prominence: Reverse(prominence),
         })
     }
 }
@@ -965,7 +965,7 @@ impl SegmentRankKeys {
             key.poi_prominence = prominence;
         }
         if self.fame_first {
-            key.fame = prominence >> 8;
+            key.importance = prominence >> 8;
         }
         if self.numbered && self.house_number.first(doc).is_none() {
             key.house_level = self.interpolation_start.first(doc).is_some();
@@ -1001,7 +1001,7 @@ struct TieBreak {
     extra_name_words: usize,
     missing_query_words: usize,
     inexact_query_words: usize,
-    fame: std::cmp::Reverse<Prominence>,
+    prominence: std::cmp::Reverse<Prominence>,
     place_rank: u8,
     focus_band: u8,
     disputed: bool,
@@ -1081,7 +1081,7 @@ impl TieBreak {
             extra_name_words,
             missing_query_words,
             inexact_query_words,
-            fame: std::cmp::Reverse(
+            prominence: std::cmp::Reverse(
                 prior
                     .prominence
                     .filter(|_| record.layer != Layer::Poi.as_str())
@@ -1521,12 +1521,12 @@ mod tests {
                 abbreviated_numbers: abbreviation.into_iter().map(str::to_owned).collect(),
                 ..Ranking::default()
             };
-            let before = crate::pack::record_store::reads();
+            let before = crate::pack::records::reads();
             let rows = documents
                 .rank_window(&reader, &ranking)
                 .hit_records(0, count)
                 .expect("grouped addresses");
-            (rows, crate::pack::record_store::reads() - before)
+            (rows, crate::pack::records::reads() - before)
         };
         let (units, reads) = find(2, "12", None);
         assert_eq!(units, [(0, None, true), (1, None, true)]);
@@ -1563,10 +1563,10 @@ mod tests {
             },
             ..Ranking::default()
         };
-        let before = crate::pack::record_store::reads();
+        let before = crate::pack::records::reads();
         let hits = ranked_now(&searcher, &tantivy::query::AllQuery, &ranking, 2, 1).expect("rank");
         assert_eq!(hits.len(), 2);
-        assert_eq!(crate::pack::record_store::reads(), before);
+        assert_eq!(crate::pack::records::reads(), before);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::{
     country::CountryCode,
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, Sorted, Spill, Spool, SpoolFile},
-    memory::Budget,
+    memory::MemoryBudget,
     util::codec::{get_str, get_u64, put_str, put_u64},
 };
 
@@ -128,7 +128,7 @@ impl Uses {
     fn new(
         scratch: &Arc<Scratch>,
         label: &'static str,
-        memory: &Arc<Budget>,
+        memory: &Arc<MemoryBudget>,
         share: usize,
     ) -> Self {
         Self {
@@ -213,7 +213,7 @@ impl Iterator for Stats {
 #[derive(Debug)]
 pub(super) struct Streamed {
     scratch: Arc<Scratch>,
-    memory: Arc<Budget>,
+    memory: Arc<MemoryBudget>,
     share: usize,
     streets: Uses,
     pois: Uses,
@@ -222,7 +222,7 @@ pub(super) struct Streamed {
 impl Streamed {
     pub(super) const FIELDS: [Field; 2] = [Field::Street, Field::Poi];
 
-    pub(super) fn new(scratch: &Arc<Scratch>, memory: &Arc<Budget>, share: usize) -> Self {
+    pub(super) fn new(scratch: &Arc<Scratch>, memory: &Arc<MemoryBudget>, share: usize) -> Self {
         Self {
             scratch: Arc::clone(scratch),
             memory: Arc::clone(memory),

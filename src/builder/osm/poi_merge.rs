@@ -9,7 +9,7 @@ use crate::{
     builder::places::Place,
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, Spool},
-    memory::Budget,
+    memory::MemoryBudget,
     record::{PoiRecord, Record},
 };
 
@@ -55,7 +55,7 @@ fn point(place: &Place) -> Result<[f64; 2]> {
 pub(super) fn resolve(
     places: ExternalSorter<PendingNamed>,
     scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     budget: usize,
     report: &mut OvertureReport,
     emit: &mut impl FnMut(PoiRecord) -> Result<()>,
@@ -319,7 +319,7 @@ mod tests {
     fn branch_fixtures_survive_spill_merge_and_exact_id_lookup() {
         let directory = tempfile::tempdir().unwrap();
         let scratch = Scratch::create(directory.path().join("scratch")).unwrap();
-        let memory = Budget::new(16 << 20);
+        let memory = MemoryBudget::new(16 << 20);
         let mut places = ExternalSorter::new(&scratch, "poi-fixtures", &memory, 1024);
         let fixtures = [
             cafe(11, "North Star", -79.3501, "10", None, "6475550110"),

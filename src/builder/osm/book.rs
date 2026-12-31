@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     extsort::{IndexedSpool, IndexedSpoolFile, IndexedSpoolReader, IndexedState, Scratch, Spill},
-    memory::Budget,
+    memory::MemoryBudget,
     util::{
         codec::{get_u64, put_u64},
         ordered::map_in_order,
@@ -168,7 +168,7 @@ impl<T> BookFile<T> {
         self.parts.iter().map(|part| part.file.bytes()).sum()
     }
 
-    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
+    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<MemoryBudget>) {
         for part in &mut self.parts {
             part.file.use_positioned_reads(memory);
         }
@@ -417,7 +417,7 @@ mod tests {
         let state = joined.state(&scratch).expect("state");
         let restored = BookFile::restore(&scratch, &state).expect("restore");
         let mut positioned = BookFile::restore(&scratch, &state).expect("restore");
-        positioned.use_positioned_reads(&Budget::unlimited());
+        positioned.use_positioned_reads(&MemoryBudget::unlimited());
         for book in [&joined, &restored, &positioned] {
             let mut read = Vec::new();
             book.map_items(
@@ -455,7 +455,7 @@ mod tests {
             book.push(Number(at * 7)).expect("write book");
         }
         let mut book = book.finish().expect("finish");
-        book.use_positioned_reads(&Budget::unlimited());
+        book.use_positioned_reads(&MemoryBudget::unlimited());
         let positions = [last, boundary, 0, boundary + 2, boundary];
         let lookup = book.lookup(positions.to_vec()).expect("lookup");
         let values = positions.map(|at| lookup.get(at).expect("requested row").0);
@@ -498,7 +498,7 @@ mod tests {
             book.push(Padded(at as u64)).expect("write book");
         }
         let mut book = book.finish().expect("finish");
-        let budget = Budget::new(1_600_000);
+        let budget = MemoryBudget::new(1_600_000);
         book.use_positioned_reads(&budget);
 
         let mut held = book.parts[0].file.reader();

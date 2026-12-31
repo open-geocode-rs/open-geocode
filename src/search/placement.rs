@@ -3489,7 +3489,7 @@ pub(super) mod tests {
             !placed.iter().any(|(id, _, _)| *id == "osm:node:19211"),
             "one address label is one answer: {placed:?}"
         );
-        let options = TextAutocompleteOptions::new(query, 5);
+        let options = TextSearchOptions::new(query, 5);
         let request = searcher.request();
         let typed = searcher.typed_places(query, &[], &request).expect("typed");
         let mut suggestions =

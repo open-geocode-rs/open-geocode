@@ -14,8 +14,8 @@ use anyhow::Result;
 use open_geocode::{
     api::Accuracy,
     batch::{
-        Column, GeocodeOptions, Observer, Row, cells, delimiter_of, detect_delimiter,
-        open_delimited, run_batch_geocode, unnamed_columns,
+        BatchOptions, Column, Observer, Row, cells, delimiter_of, detect_delimiter, open_delimited,
+        run_batch_geocode, unnamed_columns,
     },
 };
 
@@ -570,7 +570,7 @@ impl BatchSession {
         let output = self.output.clone();
         let stats = Arc::new(RunStats::default());
         let cancel = Arc::new(AtomicBool::new(false));
-        let options = GeocodeOptions {
+        let options = BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: self.file.path.clone(),
             output: output.clone(),
@@ -585,7 +585,7 @@ impl BatchSession {
             ],
             observer: Some(Arc::clone(&stats) as Arc<dyn Observer>),
             cancel: Arc::clone(&cancel),
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         };
         let handle =
             thread::spawn(move || run_batch_geocode(&options).map(|_| ()).map_err(Into::into));

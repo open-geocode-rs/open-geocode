@@ -1,6 +1,6 @@
 use crate::{
     api::{Common, ForwardFeature, ReverseFeature},
-    feature_properties::House,
+    house::House,
     record::{Building, Layer},
 };
 
@@ -86,7 +86,7 @@ fn house_of(common: &Common, point: [f64; 2]) -> Option<House> {
 mod tests {
     use super::*;
     use crate::api::{Accuracy, Address};
-    use crate::feature_properties::DISPUTED_HOUSE_RADIUS_M;
+    use crate::house::DISPUTED_HOUSE_RADIUS_M;
 
     struct Copy {
         id: &'static str,

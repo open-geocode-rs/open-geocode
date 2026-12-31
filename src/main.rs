@@ -18,7 +18,7 @@ use serde_json::Value;
 use open_geocode::{
     alloc::CountingAlloc,
     api,
-    batch::{Column, CoordinateJoinOptions, GeocodeOptions, parse_field_groups, run_batch_geocode},
+    batch::{BatchOptions, Column, CoordinateJoinOptions, parse_field_groups, run_batch_geocode},
     bench::{
         BenchmarkFixture, PackBenchmarkOptions, PoiFixtureOptions, benchmark_pack,
         sample_poi_fixture,
@@ -1198,7 +1198,7 @@ fn search_pack(pack: PathBuf, query: String, layer: Option<String>, limit: usize
 fn reverse_pack(pack: PathBuf, lon: f64, lat: f64) -> Result<()> {
     let pack = Arc::new(Reader::open(pack)?);
     let geocoder = PackReverseGeocoder::from_pack(Arc::clone(&pack))?;
-    let response = geocoder.reverse(reverse::GeocodeOptions::at(lon, lat))?;
+    let response = geocoder.reverse(reverse::ReverseOptions::at(lon, lat))?;
     let mut collection = api::reverse_collection(&pack, &response)?;
     collection.list_hierarchies(&pack)?;
     write_json(&serde_json::to_value(collection)?)
@@ -1252,7 +1252,7 @@ fn batch_geocode(args: BatchGeocodeArgs) -> Result<()> {
     } else {
         None
     };
-    let report = run_batch_geocode(&GeocodeOptions {
+    let report = run_batch_geocode(&BatchOptions {
         pack,
         input,
         output: output.clone(),
@@ -1267,7 +1267,7 @@ fn batch_geocode(args: BatchGeocodeArgs) -> Result<()> {
         lat_column,
         lon_column,
         join,
-        ..GeocodeOptions::default()
+        ..BatchOptions::default()
     })?;
     write_json(&serde_json::json!({
         "rows": report.rows,

@@ -76,7 +76,7 @@ use crate::{
     extsort::{Delta, ExternalSorter, Scratch, ScratchFile, Spill, Spool},
     feature_properties::Address,
     licences::Licence,
-    memory::{Budget, MAX_DERIVED_BUDGET_BYTES, Reservation},
+    memory::{MAX_DERIVED_BUDGET_BYTES, MemoryBudget, Reservation},
     pack::RowIndex,
     record::{
         AccessPoint, AddressComponents, AddressRecord, Brand, Building, Contact,
@@ -371,7 +371,7 @@ pub struct WriterState {
 #[derive(Debug)]
 pub struct Writer {
     scratch: Arc<Scratch>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     blocks: BufWriter<ScratchFile>,
     block: PendingBlock,
     record_count: u64,
@@ -600,7 +600,7 @@ impl Spill for Interned {
 }
 
 impl Writer {
-    pub fn create(scratch: &Arc<Scratch>, budget: &Arc<Budget>) -> Result<Self> {
+    pub fn create(scratch: &Arc<Scratch>, budget: &Arc<MemoryBudget>) -> Result<Self> {
         let create = |name: &str| -> Result<BufWriter<ScratchFile>> {
             Ok(BufWriter::with_capacity(
                 1 << 20,
@@ -680,7 +680,7 @@ impl Writer {
 
     pub fn restore(
         scratch: &Arc<Scratch>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         state: &WriterState,
     ) -> Result<Self> {
         let reopen = |(name, bytes): &(String, u64)| -> Result<BufWriter<ScratchFile>> {
@@ -3564,7 +3564,7 @@ mod tests {
     fn write_store(records: &[Record], contexts: &[Option<ContextRef>]) -> Reader {
         let root = TempDir::new("records");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
-        let mut writer = Writer::create(&scratch, &Budget::unlimited()).expect("writer");
+        let mut writer = Writer::create(&scratch, &MemoryBudget::unlimited()).expect("writer");
         for (index, record) in records.iter().enumerate() {
             let id = writer
                 .write(record, contexts.get(index).copied().flatten())
@@ -4048,7 +4048,7 @@ mod tests {
     fn string_dictionary_is_bounded_by_the_segment() {
         let root = TempDir::new("segments");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let mut writer = Writer::create(&scratch, &budget)
             .expect("writer")
             .with_segment_records(100);
@@ -4081,7 +4081,7 @@ mod tests {
     fn string_dictionary_stays_within_its_share_of_a_small_budget() {
         let root = TempDir::new("dictionary");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
-        let budget = Budget::new(1 << 20);
+        let budget = MemoryBudget::new(1 << 20);
         let mut writer = Writer::create(&scratch, &budget).expect("writer");
         let base = sample_records().remove(0);
         for index in 0..5_000 {
@@ -4259,7 +4259,7 @@ mod tests {
         );
     }
 
-    fn store_with_budget(records: &[Record], budget: &Arc<Budget>) -> Reader {
+    fn store_with_budget(records: &[Record], budget: &Arc<MemoryBudget>) -> Reader {
         let root = TempDir::new("records-budget");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
         let mut writer = Writer::create(&scratch, budget).expect("writer");
@@ -4405,7 +4405,7 @@ mod tests {
 
     #[test]
     fn a_small_budget_spills_the_string_sort_and_reads_back() {
-        let budget = Budget::new(1 << 20);
+        let budget = MemoryBudget::new(1 << 20);
         let records: Vec<Record> = (0..20_000)
             .map(|count| {
                 postcode(
@@ -4425,7 +4425,7 @@ mod tests {
         let records = sample_records();
         let root = TempDir::new("records-corrupt");
         let scratch = Scratch::create(root.join("scratch")).expect("scratch");
-        let mut writer = Writer::create(&scratch, &Budget::unlimited()).expect("writer");
+        let mut writer = Writer::create(&scratch, &MemoryBudget::unlimited()).expect("writer");
         for record in &records {
             writer.write(record, None).expect("write");
         }

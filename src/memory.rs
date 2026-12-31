@@ -11,7 +11,7 @@ pub const MIN_BUDGET_BYTES: usize = 256 << 20;
 pub const MAX_DERIVED_BUDGET_BYTES: usize = 1 << 30;
 
 #[derive(Debug)]
-pub struct Budget {
+pub struct MemoryBudget {
     limit: usize,
     used: AtomicUsize,
     spillable_used: AtomicUsize,
@@ -22,7 +22,7 @@ pub struct Budget {
     heap_limit: AtomicUsize,
 }
 
-impl Budget {
+impl MemoryBudget {
     pub fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             limit,
@@ -145,13 +145,13 @@ fn raise(peak: &AtomicUsize, value: usize) {
 
 #[derive(Debug)]
 pub struct Reservation {
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     bytes: usize,
     spillable: bool,
 }
 
 impl Reservation {
-    pub fn empty(budget: &Arc<Budget>) -> Self {
+    pub fn empty(budget: &Arc<MemoryBudget>) -> Self {
         Self {
             budget: Arc::clone(budget),
             bytes: 0,
@@ -159,7 +159,7 @@ impl Reservation {
         }
     }
 
-    pub fn forced(budget: &Arc<Budget>, bytes: usize) -> Self {
+    pub fn forced(budget: &Arc<MemoryBudget>, bytes: usize) -> Self {
         let mut reservation = Self::empty(budget);
         reservation.force_grow(bytes);
         reservation
@@ -213,7 +213,7 @@ pub struct Spillable {
 }
 
 impl Spillable {
-    pub fn new(budget: &Arc<Budget>) -> Self {
+    pub fn new(budget: &Arc<MemoryBudget>) -> Self {
         budget.spillable.fetch_add(1, Ordering::Relaxed);
         Self {
             reservation: Reservation {
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn reservations_respect_the_limit_and_track_the_peak() {
-        let budget = Budget::new(100);
+        let budget = MemoryBudget::new(100);
         let mut first = Reservation::empty(&budget);
         assert!(first.try_grow(60));
         let mut second = Reservation::empty(&budget);
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn spillable_buffers_split_what_the_others_leave() {
-        let budget = Budget::new(1_000);
+        let budget = MemoryBudget::new(1_000);
         let _fixed = Reservation::forced(&budget, 200);
         let mut first = Spillable::new(&budget);
         assert_eq!(first.share(usize::MAX), 800);
@@ -294,12 +294,12 @@ mod tests {
 
     #[test]
     fn a_pool_held_by_buffers_that_cannot_spill_leaves_a_floor() {
-        let budget = Budget::new(1 << 30);
+        let budget = MemoryBudget::new(1 << 30);
         let _node_store = Reservation::forced(&budget, 1 << 30);
         let first = Spillable::new(&budget);
         assert_eq!(first.share(usize::MAX), MIN_FAIR_SHARE_BYTES);
         assert_eq!(first.share(1_000), 1_000);
-        let small = Budget::new(1_000);
+        let small = MemoryBudget::new(1_000);
         let _fixed = Reservation::forced(&small, 1_000);
         let buffers = [Spillable::new(&small), Spillable::new(&small)];
         assert_eq!(buffers[0].share(usize::MAX), 250);
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_taken_reservation_keeps_its_bytes_until_dropped() {
-        let budget = Budget::new(1_000);
+        let budget = MemoryBudget::new(1_000);
         let mut buffer = Spillable::new(&budget);
         assert!(buffer.reservation().try_grow(300));
         let handed = buffer.reservation().take();

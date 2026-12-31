@@ -3,7 +3,7 @@ use crate::{
     parse::lattice,
     record::Layer,
     search::{
-        Completion, Request, TextAutocompleteOptions, TextSearchHit, TextSearcher, TypedPlaces,
+        Completion, Request, TextSearchHit, TextSearchOptions, TextSearcher, TypedPlaces,
         autocomplete_number, autocomplete_query_tokens, search_key, within_bias, words_start_as,
     },
 };
@@ -75,7 +75,7 @@ impl TypedName {
 impl TextSearcher {
     pub(crate) fn seat_typed_street(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         places: &TypedPlaces<'_>,
         read_as: ReadAs,
         hits: &mut Vec<TextSearchHit>,
@@ -191,12 +191,12 @@ impl TextSearcher {
 
     fn look_for_street(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         typed: &TypedName,
         request: &Request,
         best: &mut Option<(Called, TextSearchHit)>,
     ) -> Result<()> {
-        let streets = TextAutocompleteOptions {
+        let streets = TextSearchOptions {
             layer: Some(Layer::Street.as_str().to_string()),
             limit: STREETS_READ,
             ..options.clone()

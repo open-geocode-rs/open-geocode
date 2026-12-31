@@ -41,14 +41,14 @@ use crate::{
     },
     ids::{self, Catalogue, RecordId},
     limits::Limits,
-    pack::{Reader, record_store::ReadMemo},
+    pack::{Reader, records::ReadMemo},
     record::Layer,
     resources::Resources,
-    reverse::{GeocodeOptions, PackReverseGeocoder},
+    reverse::{PackReverseGeocoder, ReverseOptions},
     search::{
         AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT, KnownFrom,
-        LastWord, OfKinds, OfPois, PoiNames, ReadAs, TOWN_RADIUS_M, TextAutocompleteOptions,
-        TextSearchHit, TextSearchOptions, TextSearcher, TypedPlaces, autocomplete_tokens,
+        LastWord, OfKinds, OfPois, PoiNames, ReadAs, TOWN_RADIUS_M, TextSearchHit,
+        TextSearchOptions, TextSearcher, TypedPlaces, autocomplete_tokens,
         effective_autocomplete_limit, effective_limit, explained, kind_typo, name_starts_as,
         street_name, suggest, typed_highlights,
     },
@@ -310,7 +310,7 @@ pub(crate) struct ReverseParams {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReverseRequest {
-    options: GeocodeOptions,
+    options: ReverseOptions,
     accuracy_m: Option<f64>,
     limit: usize,
 }
@@ -684,7 +684,7 @@ fn places_answer(
                 None => Arc::default(),
             };
             let mut said = said_at(state, languages, &caller);
-            let as_typed = TextAutocompleteOptions {
+            let as_typed = TextSearchOptions {
                 query: options.query,
                 limit: options.limit,
                 layer: None,
@@ -761,7 +761,7 @@ fn places_answer(
                     named.push(hit);
                 }
             }
-            let asked = TextAutocompleteOptions {
+            let asked = TextSearchOptions {
                 query: options.query.clone(),
                 limit: options.limit,
                 layer: None,
@@ -990,7 +990,7 @@ pub(crate) async fn autocomplete_lookup(
         .await
 }
 
-pub(crate) type AutocompleteRequest = Named<(TextAutocompleteOptions, Option<Layer>)>;
+pub(crate) type AutocompleteRequest = Named<(TextSearchOptions, Option<Layer>)>;
 
 pub(crate) const AUTOCOMPLETE: batch::Lookup<
     AutocompleteParams,
@@ -1020,7 +1020,7 @@ fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteReque
 
     Ok(Named {
         request: (
-            TextAutocompleteOptions {
+            TextSearchOptions {
                 query,
                 limit: params.limit,
                 layer: layer.map(|layer| layer.as_str().to_string()),
@@ -1043,7 +1043,7 @@ fn autocomplete_answer(state: &AppState, named: &AutocompleteRequest) -> Result<
         return Ok(collection);
     }
     for query in state.searcher.respelled(&state.places, &options.query)? {
-        let respelled = TextAutocompleteOptions {
+        let respelled = TextSearchOptions {
             query,
             ..options.clone()
         };
@@ -1096,7 +1096,7 @@ fn finish_suggestions(
 
 fn suggestions(
     state: &AppState,
-    mut options: TextAutocompleteOptions,
+    mut options: TextSearchOptions,
     named: &AutocompleteRequest,
     request: &crate::search::Request,
 ) -> Result<(ForwardCollection, bool)> {
@@ -1141,7 +1141,7 @@ fn suggestions(
             let (mut called_as_typed, mut leading) = (0, 0);
             let mut hits = match layer {
                 Some(Layer::Poi) => {
-                    let options = TextAutocompleteOptions {
+                    let options = TextSearchOptions {
                         layer: None,
                         ..options.clone()
                     };
@@ -1214,23 +1214,24 @@ fn suggestions(
                         }
                         named
                     };
-                    let fame = |hit: &TextSearchHit| -> Result<u8> {
+                    let importance = |hit: &TextSearchHit| -> Result<u8> {
                         Ok(state
                             .pack
                             .records()
                             .prominence(hit.record_id)?
                             .map_or(0, |prominence| prominence.importance))
                     };
-                    let mut placed_fame = 0u8;
+                    let mut placed_importance = 0u8;
                     for hit in &placed {
-                        placed_fame = placed_fame.max(fame(hit)?);
+                        placed_importance = placed_importance.max(importance(hit)?);
                     }
                     let mut rest = ranked.into_iter();
                     let mut hits = rest.by_ref().take(leading).collect::<Vec<_>>();
                     let mut rest = rest.peekable();
                     while let Some(hit) = rest.peek() {
-                        let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
-                        if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
+                        let above =
+                            u16::from(placed_importance) + u16::from(crate::search::FAME_GROUP);
+                        if placed.is_empty() || postcode || u16::from(importance(hit)?) < above {
                             break;
                         }
                         hits.extend(rest.next());
@@ -1251,7 +1252,7 @@ fn suggestions(
             {
                 nearest_branch_first(&mut hits, focus, &Typed::of(&options.query));
             }
-            let as_written = TextAutocompleteOptions {
+            let as_written = TextSearchOptions {
                 query: query.clone(),
                 ..options.clone()
             };
@@ -1319,7 +1320,7 @@ struct Told<'a> {
 
 fn searches(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     &Told { said, languages }: &Told<'_>,
     asked: AskedKinds,
     chain: Option<String>,
@@ -1409,7 +1410,7 @@ fn lists_a_kind(query: &str, said: &Said) -> bool {
 
 fn chain_typed(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     listed: &[TextSearchHit],
     said: &Said,
     request: &crate::search::Request,
@@ -1533,9 +1534,9 @@ fn find_caller(state: &AppState, lon: f64, lat: f64) -> Result<crate::search::Ca
     for layer in [None, Some(Layer::Neighbourhood), Some(Layer::Locality)] {
         let Some(found) = state
             .reverse_geocoder
-            .reverse(GeocodeOptions {
+            .reverse(ReverseOptions {
                 layer,
-                ..GeocodeOptions::at(lon, lat)
+                ..ReverseOptions::at(lon, lat)
             })?
             .result
         else {
@@ -1662,7 +1663,7 @@ fn said_at(state: &AppState, languages: &api::Languages, caller: &crate::search:
 
 fn named_as_typed(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     let mut named = suggest(&state.searcher, &state.places, options, typed)?;
@@ -1675,7 +1676,7 @@ fn named_as_typed(
 
 fn pois_as_typed(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     let named = state.places.autocomplete_candidates(options, typed)?;
@@ -1742,7 +1743,7 @@ enum AsksFor {
 
 fn nearest_of_category(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     limit: usize,
     named: Vec<TextSearchHit>,
     Answers { typos, lists }: Answers,
@@ -1831,7 +1832,7 @@ fn nearest_of_category(
     } else if !asked_by_name {
         let asked = request_and_where(state, options, said, &named, typos, typed_places)?;
         if asked.is_none() && named.is_empty() && options.focus.is_some() {
-            let from_nowhere = TextAutocompleteOptions {
+            let from_nowhere = TextSearchOptions {
                 focus: None,
                 ..options.clone()
             };
@@ -2153,7 +2154,7 @@ fn is_called_so_and_is_no(hit: &TextSearchHit, words: &str, steps: &[Vec<Kind>])
 
 fn surely_misspelt(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     named: &[TextSearchHit],
     request: &crate::search::Request,
@@ -2265,7 +2266,7 @@ fn guess_beside(split: categories::Split, steps: Vec<Vec<Kind>>) -> categories::
 
 fn of_a_brand_beside(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     named: &[TextSearchHit],
     typed_places: &TypedPlaces<'_>,
@@ -2326,7 +2327,7 @@ fn of_a_brand_beside(
 
 fn request_and_where(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     named: &[TextSearchHit],
     typos: bool,
@@ -2738,7 +2739,7 @@ fn known_from(
 
 fn settlements_known_as(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
 ) -> Result<Vec<(TextSearchHit, KnownFrom)>> {
     let limit = effective_autocomplete_limit(options.limit);
@@ -2776,7 +2777,7 @@ fn is_begun_or_misspelt(
 
 fn may_mean_an_area(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     named: &[TextSearchHit],
     request: &crate::search::Request,
@@ -2801,11 +2802,11 @@ fn may_mean_an_area(
 
 fn is_a_town_meant(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &str,
     said: &Said,
 ) -> Result<bool> {
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.to_owned(),
         ..options.clone()
     };
@@ -2981,12 +2982,12 @@ impl Typed {
 
 fn of_a_name(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &str,
     focus: [f64; 2],
     request: &crate::search::Request,
 ) -> Result<Vec<TextSearchHit>> {
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.to_owned(),
         focus: Some(focus),
         ..options.clone()
@@ -3004,7 +3005,7 @@ fn of_a_name(
 
 fn just_called(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &str,
     kinds: &[Kind],
     focus: [f64; 2],
@@ -3036,7 +3037,7 @@ fn just_called(
 
 fn looked_around(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     request: &categories::Request,
     focus: [f64; 2],
     typed_places: &TypedPlaces<'_>,
@@ -3047,7 +3048,7 @@ fn looked_around(
     if area_named(state, options, request, Beside::Town, typed_places)?.is_some() {
         return Ok(Vec::new());
     }
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.clone(),
         focus: Some(focus),
         ..options.clone()
@@ -3075,7 +3076,7 @@ fn of_a_known_name(state: &AppState, hits: Vec<TextSearchHit>) -> Result<Vec<Tex
 
 fn named_beside_its_kind(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     listed: &[categories::Request],
     typed_places: &TypedPlaces<'_>,
@@ -3126,14 +3127,14 @@ struct PlaceWords<'a> {
 
 fn of_a_place_named(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     PlaceWords { words, is_an_area }: PlaceWords<'_>,
     focus: [f64; 2],
     wanted: &Wanted,
     typed_places: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.to_owned(),
         ..options.clone()
     };
@@ -3198,13 +3199,13 @@ fn of_a_place_named(
 
 fn as_meant(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &mut Said,
     request: &crate::search::Request,
 ) -> Result<Option<String>> {
     let signed = with_the_sign(state, options, said, request)?;
     let is_signed = signed.is_some();
-    let options = TextAutocompleteOptions {
+    let options = TextSearchOptions {
         query: signed.unwrap_or_else(|| options.query.clone()),
         ..options.clone()
     };
@@ -3226,7 +3227,7 @@ const AND_SIGNS: [char; 3] = ['&', '+', '＆'];
 
 fn with_the_sign(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &Said,
     request: &crate::search::Request,
 ) -> Result<Option<String>> {
@@ -3262,7 +3263,7 @@ fn with_the_sign(
             continue;
         }
         for query in [beside, without.join(" ")] {
-            let asked = TextAutocompleteOptions {
+            let asked = TextSearchOptions {
                 query,
                 ..options.clone()
             };
@@ -3298,11 +3299,11 @@ fn with_the_sign(
 
 fn names_an_area_with(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &[&str],
     request: &crate::search::Request,
 ) -> Result<bool> {
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.join(" "),
         ..options.clone()
     };
@@ -3324,7 +3325,7 @@ fn names_an_area_with(
 
 fn read_past(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     said: &mut Said,
     request: &crate::search::Request,
 ) -> Result<Option<String>> {
@@ -3343,7 +3344,7 @@ fn read_past(
         return Ok(None);
     }
     let read = |query: &str| -> Result<(Vec<TextSearchHit>, TypedPlaces<'_>)> {
-        let options = TextAutocompleteOptions {
+        let options = TextSearchOptions {
             query: query.to_owned(),
             ..options.clone()
         };
@@ -3445,7 +3446,7 @@ fn read_past(
     };
     if let Some(last) = readings.iter().rfind(says_what) {
         said.here = last.here;
-        let plainest = TextAutocompleteOptions {
+        let plainest = TextSearchOptions {
             query: last.words.clone(),
             ..options.clone()
         };
@@ -3506,7 +3507,7 @@ fn leads_typed(hit: &TextSearchHit, typed: &str) -> bool {
 
 fn prefer_poi_names(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     limit: usize,
     mut hits: Vec<TextSearchHit>,
     request: &crate::search::Request,
@@ -3574,7 +3575,7 @@ fn prefer_poi_names(
 
 fn is_near(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     steps: &[Vec<Kind>],
     focus: [f64; 2],
     request: &crate::search::Request,
@@ -3641,7 +3642,7 @@ enum Beside {
 
 fn area_named(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     request: &categories::Request,
     beside: Beside,
     typed: &TypedPlaces<'_>,
@@ -3678,14 +3679,14 @@ fn area_named(
 
 fn street_named(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &str,
     request: &crate::search::Request,
 ) -> Result<Option<[f64; 2]>> {
     let Some(focus) = options.focus.filter(|_| long_enough_for_a_kind(words)) else {
         return Ok(None);
     };
-    let asked = TextAutocompleteOptions {
+    let asked = TextSearchOptions {
         query: words.to_owned(),
         ..options.clone()
     };
@@ -3707,7 +3708,7 @@ fn street_named(
 
 fn place_named(
     state: &AppState,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     words: &str,
     beside: Beside,
     typed: &TypedPlaces<'_>,
@@ -4245,7 +4246,7 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
             .with_invalid_params(vec![InvalidParam::new("limit", reason)]));
     }
     Ok(ReverseRequest {
-        options: GeocodeOptions {
+        options: ReverseOptions {
             lon,
             lat,
             layer,
@@ -4256,7 +4257,7 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
     })
 }
 
-fn reverse_place(options: &GeocodeOptions) -> u64 {
+fn reverse_place(options: &ReverseOptions) -> u64 {
     hilbert_key(
         (options.lon * 1e7).round() as i32,
         (options.lat * 1e7).round() as i32,
@@ -4305,12 +4306,12 @@ pub(crate) async fn reverse_addresses_where(
 
 fn nearest_collection(
     state: &AppState,
-    options: GeocodeOptions,
-    nearest: &[crate::reverse::GeocodeResponse],
+    options: ReverseOptions,
+    nearest: &[crate::reverse::ReverseResponse],
 ) -> Result<ReverseCollection> {
     let mut collection = api::reverse_collection(
         &state.pack,
-        &crate::reverse::GeocodeResponse {
+        &crate::reverse::ReverseResponse {
             lon: options.lon,
             lat: options.lat,
             result: None,
@@ -5519,9 +5520,9 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let state = state_for(&pack, true);
         let answer = |query: &str, focus, request: &crate::search::Request| {
-            let options = TextAutocompleteOptions {
+            let options = TextSearchOptions {
                 focus,
-                ..TextAutocompleteOptions::new(query, 5)
+                ..TextSearchOptions::new(query, 5)
             };
             let named = Named {
                 request: (options.clone(), None),
@@ -5567,9 +5568,9 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let state = state_for(&pack, true);
         let spent = |query: &str, focus| {
-            let options = TextAutocompleteOptions {
+            let options = TextSearchOptions {
                 focus,
-                ..TextAutocompleteOptions::new(query, 5)
+                ..TextSearchOptions::new(query, 5)
             };
             let request = state.searcher.request();
             let typed = state
@@ -5671,9 +5672,9 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let spent = |state: &AppState, query: &str, focus| {
             let request = state.searcher.request();
-            let options = TextAutocompleteOptions {
+            let options = TextSearchOptions {
                 focus,
-                ..TextAutocompleteOptions::new(query, 5)
+                ..TextSearchOptions::new(query, 5)
             };
             let named = Named {
                 request: (options.clone(), None),

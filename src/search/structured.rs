@@ -29,8 +29,8 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
     extsort::{ExternalSorter, Sorted, Spill},
-    memory::{Budget, Reservation},
-    pack::{self, Content, NewSection, finishing::Work},
+    memory::{MemoryBudget, Reservation},
+    pack::{self, Content, NewSection, lookup_tables::SectionBuild},
     util::{
         codec::{get_bytes, put_bytes},
         ordered::map_in_order,
@@ -542,10 +542,14 @@ pub(crate) fn sections(
     pack: &Arc<pack::Reader>,
     index: &Index,
     out: &Path,
-    work: &Work<'_>,
+    section_build: &SectionBuild<'_>,
 ) -> Result<Vec<NewSection>> {
     fs::create_dir_all(out).at("failed to create", out)?;
-    build(KeySource::open(Arc::clone(pack), index)?, out, work)?;
+    build(
+        KeySource::open(Arc::clone(pack), index)?,
+        out,
+        section_build,
+    )?;
     Ok(SECTIONS
         .iter()
         .map(|(name, file)| NewSection {
@@ -556,7 +560,7 @@ pub(crate) fn sections(
         .collect())
 }
 
-fn build(source: KeySource, out: &Path, work: &Work<'_>) -> Result<()> {
+fn build(source: KeySource, out: &Path, section_build: &SectionBuild<'_>) -> Result<()> {
     let segments = source.segments();
     let max_doc = segments
         .iter()
@@ -568,13 +572,13 @@ fn build(source: KeySource, out: &Path, work: &Work<'_>) -> Result<()> {
         max_doc,
         ..Meta::default()
     };
-    let mut keys = work.sorter("structured-keys");
+    let mut keys = section_build.sorter("structured-keys");
     let mut doc_cells =
         BufWriter::with_capacity(1 << 20, fs::File::create(out.join(DOC_CELLS_FILE))?);
     map_in_order(
         (0..max_doc).step_by(CHUNK_DOCUMENTS as usize),
         |first| {
-            work.check()?;
+            section_build.check_cancelled()?;
             key_chunk(
                 &source,
                 &areas,
@@ -598,8 +602,8 @@ fn build(source: KeySource, out: &Path, work: &Work<'_>) -> Result<()> {
     drop((doc_cells, source, areas));
     merge(
         keys.finish()?,
-        work.sorter("structured-cells"),
-        work.memory,
+        section_build.sorter("structured-cells"),
+        section_build.memory,
         out,
         &mut meta,
     )?;
@@ -700,7 +704,7 @@ struct SharedLists {
 }
 
 impl SharedLists {
-    fn create(path: &Path, memory: &Arc<Budget>) -> Result<Self> {
+    fn create(path: &Path, memory: &Arc<MemoryBudget>) -> Result<Self> {
         let out = fs::File::create(path)?;
         Ok(Self {
             back: fs::File::open(path)?,
@@ -855,7 +859,7 @@ impl Writers {
 fn merge(
     entries: Sorted<Entry>,
     cell_names: ExternalSorter<(u64, u64)>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     out: &Path,
     meta: &mut Meta,
 ) -> Result<()> {
@@ -1133,7 +1137,7 @@ mod tests {
     fn identical_street_lists_share_one_copy() {
         let dir = crate::test_support::TempDir::new("structured-lists");
         let path = dir.join("lists");
-        let mut lists = SharedLists::create(&path, &Budget::unlimited()).expect("create");
+        let mut lists = SharedLists::create(&path, &MemoryBudget::unlimited()).expect("create");
         let mut placed = Vec::new();
         let long = (0..129).collect::<Vec<u32>>();
         for (round, values) in [vec![1], vec![1, 2], long.clone(), vec![1], long, vec![2, 1]]

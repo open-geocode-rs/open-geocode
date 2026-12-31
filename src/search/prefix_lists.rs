@@ -19,7 +19,7 @@ use crate::{
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill},
     geo::dequantize,
-    pack::{self, Content, NewSection, RowIndex, finishing::Work},
+    pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
     util::{
         codec::{get_u64, put_u64, read_u64_le},
         geo::EARTH_RADIUS_M,
@@ -169,14 +169,14 @@ fn parts_of<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, Part> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Listed {
     key: Key,
-    fame: Reverse<u8>,
+    importance: Reverse<u8>,
     record: RowIndex,
 }
 
 impl Spill for Listed {
     fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.key);
-        out.push(self.fame.0);
+        out.push(self.importance.0);
         put_u64(out, self.record);
     }
 
@@ -185,12 +185,12 @@ impl Spill for Listed {
         let (key, rest) = input
             .split_first_chunk::<KEY_BYTES>()
             .ok_or_else(truncated)?;
-        let (fame, rest) = rest.split_first().ok_or_else(truncated)?;
-        let (key, fame) = (*key, Reverse(*fame));
+        let (importance, rest) = rest.split_first().ok_or_else(truncated)?;
+        let (key, importance) = (*key, Reverse(*importance));
         *input = rest;
         Ok(Self {
             key,
-            fame,
+            importance,
             record: get_u64(input)?,
         })
     }
@@ -211,28 +211,28 @@ fn list_under(
         out.extend(cells.iter().filter_map(|cell| {
             Some(Listed {
                 key: key(&prefix, part, *cell)?,
-                fame: Reverse(importance),
+                importance: Reverse(importance),
                 record,
             })
         }));
     }
 }
 
-pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
-    let mut items = work.sorter("prefix-lists-items");
-    work.over_blocks(
+pub(crate) fn section(pack: &pack::Reader, section_build: &SectionBuild<'_>) -> Result<NewSection> {
+    let mut items = section_build.sorter("prefix-lists-items");
+    section_build.over_blocks(
         pack.records(),
         |block, out| block_items(pack, block, out),
         |found| found.into_iter().try_for_each(|item| items.push(item)),
     )?;
     let twins = twins(items.finish()?)?;
-    let mut listed = work.sorter(LABEL);
-    work.over_blocks(
+    let mut listed = section_build.sorter(LABEL);
+    section_build.over_blocks(
         pack.records(),
         |block, out| block_entries(pack, &twins, block, out),
         |found| found.into_iter().try_for_each(|entry| listed.push(entry)),
     )?;
-    let section = write(work.scratch, listed.finish()?)?;
+    let section = write(section_build.scratch, listed.finish()?)?;
     Ok(NewSection {
         name: SECTION.into(),
         version: VERSION,
@@ -492,7 +492,7 @@ impl PrefixLists {
 mod tests {
     use super::*;
     use crate::{
-        container::Writer, extsort::ExternalSorter, memory::Budget, test_support::TempDir,
+        container::Writer, extsort::ExternalSorter, memory::MemoryBudget, test_support::TempDir,
         util::geo::haversine_m,
     };
 
@@ -506,7 +506,8 @@ mod tests {
     fn open(entries: Vec<Listed>, records: u64) -> PrefixLists {
         let dir = TempDir::new("prefix-lists");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let mut sorter = ExternalSorter::new(&scratch, LABEL, &Budget::unlimited(), usize::MAX);
+        let mut sorter =
+            ExternalSorter::new(&scratch, LABEL, &MemoryBudget::unlimited(), usize::MAX);
         for entry in entries {
             sorter.push(entry).expect("push");
         }

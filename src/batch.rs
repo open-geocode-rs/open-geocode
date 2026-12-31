@@ -32,7 +32,7 @@ pub enum Column {
 }
 
 #[derive(Clone)]
-pub struct GeocodeOptions {
+pub struct BatchOptions {
     pub pack: Option<PathBuf>,
     pub input: PathBuf,
     pub output: PathBuf,
@@ -52,9 +52,9 @@ pub struct GeocodeOptions {
     pub cancel: Arc<AtomicBool>,
 }
 
-impl fmt::Debug for GeocodeOptions {
+impl fmt::Debug for BatchOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GeocodeOptions")
+        f.debug_struct("BatchOptions")
             .field("pack", &self.pack)
             .field("input", &self.input)
             .field("output", &self.output)
@@ -68,7 +68,7 @@ impl fmt::Debug for GeocodeOptions {
     }
 }
 
-impl Default for GeocodeOptions {
+impl Default for BatchOptions {
     fn default() -> Self {
         Self {
             pack: None,
@@ -169,7 +169,7 @@ struct Fields {
 }
 
 impl Fields {
-    fn resolve(options: &GeocodeOptions, headers: &[String]) -> Result<Self> {
+    fn resolve(options: &BatchOptions, headers: &[String]) -> Result<Self> {
         let lookup = header_lookup(headers);
         let place = |column: &Column| -> Result<usize> {
             match column {
@@ -219,7 +219,7 @@ pub fn audit_columns_text() -> String {
 
 const BATCH_CHUNK_ROWS: usize = 50_000;
 
-pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
+pub fn run_batch_geocode(options: &BatchOptions) -> Result<GeocodeReport> {
     if options.address_field_groups.is_empty() == options.join.is_none() {
         return Err(Error::BadOptions(
             "provide either --address-fields or --join-coordinates-from, but not both".into(),
@@ -429,7 +429,7 @@ enum Resolver {
 impl Resolver {
     fn resolve(
         &self,
-        options: &GeocodeOptions,
+        options: &BatchOptions,
         fields: &Fields,
         rows: &[ByteRecord],
         first_index: usize,
@@ -543,7 +543,7 @@ pub fn parse_field_groups(values: &[String]) -> Result<Vec<Vec<Column>>> {
 fn geocode_row(
     pack: &Reader,
     searcher: &TextSearcher,
-    options: &GeocodeOptions,
+    options: &BatchOptions,
     fields: &Fields,
     row: &ByteRecord,
 ) -> Result<(AuditFields, Option<ForwardFeature>)> {
@@ -976,14 +976,14 @@ mod tests {
             "id,street\na,20 Queen St\nb,nowhere at all\nc,10 King Street\n",
         )
         .expect("input");
-        let report = run_batch_geocode(&GeocodeOptions {
+        let report = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input,
             output: root.join("out.csv"),
             audit: Some(root.join("audit.csv")),
             address_field_groups: vec![vec![Column::Named("street".into())]],
             limit: 5,
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .expect("batch");
         assert_eq!(
@@ -1017,14 +1017,14 @@ mod tests {
         let bare = root.join("bare.csv");
         std::fs::write(&bare, "a,20 Queen St\nb,nowhere at all\n").expect("input");
         let rows = Arc::new(Rows(std::sync::Mutex::new(Vec::new())));
-        let report = run_batch_geocode(&GeocodeOptions {
+        let report = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: bare.clone(),
             output: root.join("bare-out.csv"),
             header_row: false,
             address_field_groups: vec![vec![Column::Named("column_2".into())]],
             observer: Some(Arc::clone(&rows) as Arc<dyn Observer>),
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .expect("batch without header");
         assert_eq!(report.resolved, 1);
@@ -1034,14 +1034,14 @@ mod tests {
         let output = read_csv(&root.join("bare-out.csv")).expect("output");
         assert_eq!(output.headers, vec!["column_1", "column_2", "lat", "lon"]);
 
-        let error = run_batch_geocode(&GeocodeOptions {
+        let error = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: bare,
             output: root.join("stopped.csv"),
             header_row: false,
             address_field_groups: vec![vec![Column::Named("column_2".into())]],
             cancel: Arc::new(AtomicBool::new(true)),
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .unwrap_err();
         assert!(matches!(error, Error::Cancelled));
@@ -1052,12 +1052,12 @@ mod tests {
         bytes.extend_from_slice(b"1;20 Queen St;Z\xfcrich\n2;10 King Street\n");
         std::fs::write(&messy, bytes).expect("input");
         assert_eq!(detect_delimiter(&messy).expect("delimiter"), b';');
-        let report = run_batch_geocode(&GeocodeOptions {
+        let report = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: messy,
             output: root.join("messy-out.csv"),
             address_field_groups: vec![vec![Column::Named("strasse".into())]],
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .expect("batch of a messy file");
         assert_eq!(report.resolved, 2);
@@ -1069,21 +1069,21 @@ mod tests {
 
         let twins = root.join("twins.csv");
         std::fs::write(&twins, "street,street,\nnowhere,10 King Street,x\n").expect("input");
-        let report = run_batch_geocode(&GeocodeOptions {
+        let report = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: twins.clone(),
             output: root.join("twins-out.csv"),
             address_field_groups: vec![vec![Column::At(1)]],
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .expect("batch by place");
         assert_eq!(report.resolved, 1);
-        let error = run_batch_geocode(&GeocodeOptions {
+        let error = run_batch_geocode(&BatchOptions {
             pack: Some(pack.to_path_buf()),
             input: twins,
             output: root.join("twins-missing.csv"),
             address_field_groups: vec![vec![Column::Named("adresse".into())]],
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         })
         .unwrap_err();
         assert!(format!("{error:#}").contains("no column"), "{error:#}");
@@ -1114,7 +1114,7 @@ a,43.6,-79.4
 ",
         )
         .expect("coordinates");
-        let options = |output: PathBuf, audit: PathBuf| GeocodeOptions {
+        let options = |output: PathBuf, audit: PathBuf| BatchOptions {
             pack: None,
             input: input.clone(),
             output,
@@ -1126,7 +1126,7 @@ a,43.6,-79.4
                 lat_column: "lat".into(),
                 lon_column: "lon".into(),
             }),
-            ..GeocodeOptions::default()
+            ..BatchOptions::default()
         };
         let same = root.join(".").join("in.csv");
         for (output, audit) in [

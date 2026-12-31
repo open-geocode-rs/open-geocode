@@ -276,7 +276,7 @@ mod tests {
             write_address_ranges,
         },
         extsort::{ExternalSorter, RangeMemory, RangedSort, Scratch, Spill},
-        memory::Budget,
+        memory::MemoryBudget,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
         },
@@ -335,7 +335,7 @@ mod tests {
         let serial_scratch = Scratch::create(dir.join("serial")).expect("serial scratch");
         let ranged_scratch = Scratch::create(dir.join("ranged")).expect("ranged scratch");
         let resumed_scratch = Scratch::create(dir.join("resumed")).expect("resumed scratch");
-        let memory = Budget::new(128 << 20);
+        let memory = MemoryBudget::new(128 << 20);
         let build_sorter = |scratch: &std::sync::Arc<Scratch>| {
             let mut sorter = ExternalSorter::new(scratch, "addresses", &memory, 512 << 10)
                 .merge_within(128 << 20);

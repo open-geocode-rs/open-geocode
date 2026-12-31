@@ -12,16 +12,16 @@ use levenshtein_automata::{DFA, Distance, SINK_STATE};
 use memmap2::Mmap;
 
 use super::{
-    Completion, FAME_WINDOW, MIN_AUTOCOMPLETE_QUERY_CHARS, PLACE_SHORT_FORMS,
-    TextAutocompleteOptions, TextSearchHit, TextSearcher, allowed_edits, autocomplete_query_tokens,
-    highlight, is_of_kinds, name_starts_as, reach, search_key, typed_width, without_kind_words,
+    Completion, FAME_WINDOW, MIN_AUTOCOMPLETE_QUERY_CHARS, PLACE_SHORT_FORMS, TextSearchHit,
+    TextSearchOptions, TextSearcher, allowed_edits, autocomplete_query_tokens, highlight,
+    is_of_kinds, name_starts_as, reach, search_key, typed_width, without_kind_words,
     without_words_of_kind,
 };
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, ScratchFile, Spill, Spool},
-    pack::{self, Content, NewSection, RowIndex, finishing::Work},
+    pack::{self, Content, NewSection, RowIndex, lookup_tables::SectionBuild},
     parse::lattice::{automaton_builder, other_forms},
     util::{
         codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
@@ -37,7 +37,7 @@ const NEAR_WORDS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Subject {
-    fame: Reverse<u8>,
+    importance: Reverse<u8>,
     record: RowIndex,
     own: u64,
     names: Vec<Vec<String>>,
@@ -62,7 +62,7 @@ impl Subject {
             }
         }
         names.iter().any(|name| !name.is_empty()).then_some(Self {
-            fame: Reverse(importance),
+            importance: Reverse(importance),
             record,
             own,
             names,
@@ -72,7 +72,7 @@ impl Subject {
 
 impl Spill for Subject {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.fame.0);
+        out.push(self.importance.0);
         put_u64(out, self.record);
         put_u64(out, self.own);
         put_u64(out, self.names.len() as u64);
@@ -85,10 +85,10 @@ impl Spill for Subject {
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        let (fame, rest) = input
+        let (importance, rest) = input
             .split_first()
             .ok_or(Error::Decode("a spilled famed subject is truncated"))?;
-        let fame = Reverse(*fame);
+        let importance = Reverse(*importance);
         *input = rest;
         let record = get_u64(input)?;
         let own = get_u64(input)?;
@@ -101,7 +101,7 @@ impl Spill for Subject {
             names.push(name);
         }
         Ok(Self {
-            fame,
+            importance,
             record,
             own,
             names,
@@ -146,9 +146,9 @@ impl Spill for Posting {
     }
 }
 
-pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
-    let mut subjects = work.sorter(LABEL);
-    work.over_blocks(
+pub(crate) fn section(pack: &pack::Reader, section_build: &SectionBuild<'_>) -> Result<NewSection> {
+    let mut subjects = section_build.sorter(LABEL);
+    section_build.over_blocks(
         pack.records(),
         |block, out| block_subjects(pack, block, out),
         |found| {
@@ -158,9 +158,9 @@ pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection
         },
     )?;
     let section = write(
-        work.scratch,
+        section_build.scratch,
         subjects.finish()?,
-        work.sorter("famed-postings"),
+        section_build.sorter("famed-postings"),
     )?;
     Ok(NewSection {
         name: SECTION.into(),
@@ -231,7 +231,7 @@ fn write(
                 subject: count,
             })?;
         }
-        importance.write_all(&[subject.fame.0])?;
+        importance.write_all(&[subject.importance.0])?;
         held.write(&subject)?;
         count = count
             .checked_add(1)
@@ -730,7 +730,7 @@ pub(super) enum Lookup {
 }
 
 impl TextSearcher {
-    fn record_in_scope(&self, options: &TextAutocompleteOptions, record: RowIndex) -> Result<bool> {
+    fn record_in_scope(&self, options: &TextSearchOptions, record: RowIndex) -> Result<bool> {
         let (layer, lon, lat) = self.pack.records().point(record)?;
         let wanted = options.layer.as_deref().map(str::trim).unwrap_or_default();
         if !wanted.is_empty() && wanted != layer.as_str() {
@@ -745,7 +745,7 @@ impl TextSearcher {
     fn famed_named(
         &self,
         famed: &Famed,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         Pass {
             shown,
             typed,
@@ -797,7 +797,7 @@ impl TextSearcher {
     fn famed_in_a_row(
         &self,
         famed: &Famed,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         words: &[String],
         found: &mut Found,
         (keep, keep_hit): (Keep<'_>, KeepHit<'_>),
@@ -836,7 +836,7 @@ impl TextSearcher {
     pub(super) fn famed_places(
         &self,
         famed: &Famed,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         lookup: Lookup,
         request: &super::Request,
     ) -> Result<Vec<TextSearchHit>> {
@@ -977,12 +977,12 @@ impl TextSearcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{container::Writer, memory::Budget, test_support::TempDir};
+    use crate::{container::Writer, memory::MemoryBudget, test_support::TempDir};
 
     fn open(subjects: Vec<Subject>, records: u64) -> Famed {
         let dir = TempDir::new("famed");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let memory = Budget::unlimited();
+        let memory = MemoryBudget::unlimited();
         let mut sorter = ExternalSorter::new(&scratch, LABEL, &memory, usize::MAX);
         for subject in subjects {
             sorter.push(subject).expect("push");

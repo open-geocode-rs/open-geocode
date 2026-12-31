@@ -14,7 +14,7 @@ use crate::{
     builder::report::{Bound, BoundShares, InputRead, ResumeReport, StageReport},
     error::{BuildCancelled, Result},
     extsort::{IoTimes, Scratch, Traffic},
-    memory::Budget,
+    memory::MemoryBudget,
     resources,
 };
 use indicatif::{ProgressBar, ProgressStyle};
@@ -204,7 +204,7 @@ impl Progress {
         }
     }
 
-    pub(crate) fn metered(mut self, scratch: &Arc<Scratch>, budget: &Arc<Budget>) -> Self {
+    pub(crate) fn metered(mut self, scratch: &Arc<Scratch>, budget: &Arc<MemoryBudget>) -> Self {
         let meter = Arc::new(Meter {
             scratch: Arc::clone(scratch),
             budget: Arc::clone(budget),
@@ -294,7 +294,7 @@ impl InputCounter {
 
 pub(crate) struct Meter {
     scratch: Arc<Scratch>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     threads: usize,
     inputs: Mutex<Vec<(String, Arc<InputCounter>)>>,
     running: Mutex<Option<Snapshot>>,

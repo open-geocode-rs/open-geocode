@@ -31,7 +31,7 @@ use crate::{
     context_postings,
     extsort::Scratch,
     geo::quantize,
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     pack::{Content, NewSection, RowIndex},
     record::{
         AddressComponents, AddressRecord, InterpolationAddressComponents, InterpolationRecord,
@@ -134,7 +134,7 @@ impl WriterState {
 
 pub struct Writer {
     writers: Option<(Vec<IndexWriter>, Reservation)>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     memory_bytes: usize,
     parts: Vec<Index>,
     path: PathBuf,
@@ -436,7 +436,7 @@ impl fmt::Debug for Writer {
 impl Writer {
     pub fn create(
         scratch: &Arc<Scratch>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         memory_bytes: usize,
     ) -> Result<Self> {
         let (schema, fields) = build_schema();
@@ -497,7 +497,7 @@ impl Writer {
 
     pub fn restore(
         scratch: &Arc<Scratch>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         memory_bytes: usize,
         state: &WriterState,
     ) -> Result<Self> {
