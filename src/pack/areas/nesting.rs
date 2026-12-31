@@ -14,14 +14,14 @@ use crate::record::{
 use super::block::AtomBlock;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct ChainReport {
+pub struct NestingReport {
     pub chains: u64,
     pub misordered_chains: u64,
     pub chains_with_an_unnamed_area: u64,
     pub inversions: Vec<Inversion>,
 }
 
-impl ChainReport {
+impl NestingReport {
     pub(crate) fn misordered(&self) -> Option<String> {
         (self.misordered_chains != 0).then(|| {
             format!(
@@ -31,7 +31,7 @@ impl ChainReport {
         })
     }
 
-    pub(super) fn refusal(&self) -> Option<String> {
+    pub(crate) fn refusal(&self) -> Option<String> {
         self.misordered().or_else(|| {
             (!self.inversions.is_empty()).then(|| {
                 format!(
@@ -50,14 +50,14 @@ pub struct Inversion {
 }
 
 #[derive(Default)]
-pub(super) struct ChainCheck {
-    report: ChainReport,
+pub(crate) struct NestingCheck {
+    report: NestingReport,
     around: FxHashMap<u64, Vec<u64>>,
     named: FxHashSet<(u64, u64)>,
 }
 
-impl ChainCheck {
-    pub(super) fn block<A>(
+impl NestingCheck {
+    pub(crate) fn block<A>(
         &mut self,
         block: &AtomBlock<A>,
         area: impl Fn(&A) -> Option<ChainArea<u64>>,
@@ -141,7 +141,7 @@ impl ChainCheck {
         }
     }
 
-    pub(super) fn merge(mut self, other: Self) -> Self {
+    pub(crate) fn merge(mut self, other: Self) -> Self {
         self.report.chains += other.report.chains;
         self.report.misordered_chains += other.report.misordered_chains;
         self.report.chains_with_an_unnamed_area += other.report.chains_with_an_unnamed_area;
@@ -152,7 +152,7 @@ impl ChainCheck {
         self
     }
 
-    pub(super) fn finish(self, name: impl Fn(u64) -> String) -> ChainReport {
+    pub(crate) fn finish(self, name: impl Fn(u64) -> String) -> NestingReport {
         let holds = |inner: u64, outer: u64| self.around[&inner].binary_search(&outer).is_ok();
         let mut inversions = self
             .named
@@ -161,7 +161,7 @@ impl ChainCheck {
             .filter(|&(coarser, finer)| holds(coarser, finer) && !holds(finer, coarser))
             .collect::<Vec<_>>();
         inversions.sort_unstable();
-        ChainReport {
+        NestingReport {
             inversions: inversions
                 .into_iter()
                 .map(|(coarser, finer)| Inversion {
@@ -216,7 +216,7 @@ mod tests {
                 size,
             }
         });
-        let mut check = ChainCheck::default();
+        let mut check = NestingCheck::default();
         check.chain(&chain, &named);
         check.finish(|key| key.to_string()).refusal()
     }

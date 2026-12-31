@@ -9,7 +9,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::builder::osm::areas;
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -39,6 +38,7 @@ pub use crate::{
 
 pub use crate::record::RowIndex;
 
+pub(crate) mod areas;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
@@ -675,17 +675,15 @@ impl InGeneration<Writer> {
     }
 
     pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
-        use crate::builder::osm::areas::runtime;
-
         let mut stats = BuildStats::default();
         let sealed = self.map(|writer, _| {
             let mut sealing = writer.into_sealing()?;
             while sealing.seal_part()?.is_some() {}
             let (mut sealed, mut sealed_stats) = sealing.finish()?;
             let mut sections = vec![NewSection {
-                name: runtime::SECTION.into(),
-                version: runtime::VERSION,
-                content: Content::Bytes(runtime::EMPTY.to_vec()),
+                name: areas::SECTION.into(),
+                version: areas::VERSION,
+                content: Content::Bytes(areas::EMPTY.to_vec()),
             }];
             let mut merged = None;
             if let Some(text) = sealed.take_text() {
@@ -1622,7 +1620,7 @@ pub struct Reader {
     spatial: spatial_index::Reader,
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
-    atoms: areas::runtime::Reader,
+    atoms: areas::Reader,
     postcode_addresses: PostcodeAddresses,
     country_codes: HashMap<RowIndex, CountryCode>,
     subdivision_codes: HashMap<RowIndex, String>,
@@ -1715,7 +1713,7 @@ impl Reader {
         let language_names = names(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?;
         let settlement_names = names(SETTLEMENT_NAMES_SECTION, SETTLEMENT_NAMES_VERSION)?;
         let street_names = street_names::Reader::open(&container)?;
-        let atoms = areas::runtime::Reader::open(&container, manifest.record_count)?;
+        let atoms = areas::Reader::open(&container, manifest.record_count)?;
         let extents = container
             .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
             .map(Extents::open)
@@ -1782,7 +1780,7 @@ impl Reader {
         &self.container
     }
 
-    pub fn verify(&self) -> Result<areas::ChainReport> {
+    pub fn verify(&self) -> Result<areas::nesting::NestingReport> {
         self.container.verify()?;
         let report = self.atoms.check_chains()?;
         if let Some(reason) = report.misordered() {
@@ -2152,7 +2150,7 @@ impl Reader {
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
     }
 
-    pub(crate) fn atoms(&self) -> &areas::runtime::Reader {
+    pub(crate) fn atoms(&self) -> &areas::Reader {
         &self.atoms
     }
 

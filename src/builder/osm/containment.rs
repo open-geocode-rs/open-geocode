@@ -11,7 +11,7 @@ use memmap2::Mmap;
 use crate::{
     error::{IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
-    geo::{Extent, box_around, narrowest_box},
+    geo::{Extent, box_around, fixed, narrowest_box},
 };
 
 use super::locations::degrees;
@@ -122,12 +122,6 @@ pub(crate) fn encode_rings(
         out.extend_from_slice(&value.to_le_bytes());
     }
     Some(())
-}
-
-pub(crate) fn fixed(value: f64) -> i32 {
-    (value * 1e7)
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 fn band_of(lat: f64, lo: f64, hi: f64, bands: usize) -> usize {

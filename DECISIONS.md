@@ -1551,7 +1551,7 @@ Rejected.
 
 ### The admin areas asset stores atoms
 
-Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
+Where. `src/builder/osm/areas.rs`, `src/builder/osm/areas/` and the block in `src/pack/areas/block.rs`.
 
 An atom is a connected face of the overlay with a constant chain of covering areas.
 Pinned osmium assembles the producer's outlines from the filtered snapshot.
@@ -1648,7 +1648,7 @@ The three changes were not timed separately in the product.
 
 ### Every chain of areas is named and checked when an asset or a Pack is written
 
-Where. `src/builder/osm/areas/nesting.rs`, `Report` in `src/builder/osm/areas.rs`, `check_chains` in `src/builder/osm/areas/runtime.rs` and `Reader::verify` in `src/pack/mod.rs`.
+Where. `src/pack/areas/nesting.rs`, `Report` in `src/builder/osm/areas.rs`, `check_chains` in `src/pack/areas.rs` and `Reader::verify` in `src/pack/mod.rs`.
 
 The atoms list every combination of areas that a point can lie in, so the names of every point can be checked without choosing points.
 `name_chain` in `src/record/chain.rs` turns one combination into named tiers, and the check runs it over all of them.
@@ -1769,7 +1769,7 @@ Rejected.
 
 ### One function names the tiers of a chain, from the largest area to the smallest
 
-Where. `name_chain` in `src/record/chain.rs`, called by the asset build, `BoundaryIndex::named` in `src/builder/osm/boundary.rs` and `src/builder/osm/areas/runtime.rs`.
+Where. `name_chain` in `src/record/chain.rs`, called by the asset build, `BoundaryIndex::named` in `src/builder/osm/boundary.rs` and `src/pack/areas.rs`.
 
 The areas around a point are sorted by size, larger first, then by admin level, then by row.
 The smallest area labelled country is the country, and areas around it hold no tier.
@@ -4861,7 +4861,7 @@ Rejected.
 
 ### Reverse areas come from the query point
 
-Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `api::reverse_collection`.
+Where. `src/pack/areas.rs`, `PackReverseGeocoder` and `api::reverse_collection`.
 
 The Pack stores administrative outlines in `areas/atoms`.
 The nearest-address and street searches still choose address and street evidence.

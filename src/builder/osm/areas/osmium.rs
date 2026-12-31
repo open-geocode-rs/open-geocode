@@ -15,6 +15,7 @@ use crate::{
     builder::progress::{BuildStage, Progress},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
+    geo::fixed,
     record::{ObjectType, PlaceLayer},
 };
 
@@ -24,7 +25,7 @@ use super::super::{
         AssetGeometry, AssetIssues, AssetOutline, AssetPolygon, BoundaryBuilder, BoundaryCandidate,
         Vertex, area_census, object_key,
     },
-    containment::{Shapes, fixed},
+    containment::Shapes,
     locations::degrees,
     pbf::for_each_block,
 };

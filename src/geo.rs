@@ -218,6 +218,12 @@ pub(crate) fn quantize(value: f64) -> Result<i32> {
     Ok(scaled as i32)
 }
 
+pub(crate) fn fixed(value: f64) -> i32 {
+    (value * 1e7)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
 pub(crate) fn dequantize(value: i32) -> f64 {
     f64::from(value) / COORDINATE_SCALE
 }

@@ -77,11 +77,12 @@ use crate::{
     },
     geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
     house::DISPUTED_HOUSE_RADIUS_M,
-    memory::{MemoryBudget, Reservation},
+    memory::{MemoryBudget, Reservation, reserve},
     pack::{
-        AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Content, Generation, InGeneration, NewSection,
-        REJECTIONS_FILE, RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack, Sealing,
-        Writer, WriterOptions,
+        self, AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Content, Generation, InGeneration,
+        NewSection, REJECTIONS_FILE, RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack,
+        Sealing, Writer, WriterOptions,
+        areas::block::block_of,
         enclosing::AreaTags,
         lookup_tables::{self, Halt, LookupTables, SectionBuild},
         text_index::PostcodeAreas,
@@ -1152,7 +1153,7 @@ impl<'a> Run<'a> {
         let memory = budget_of(&plan);
         let budget = usize::try_from(plan.sorter_bytes).unwrap_or(usize::MAX);
         let mut footprint_memory = Reservation::empty(&memory);
-        areas::reserve(
+        reserve(
             &mut footprint_memory,
             state
                 .footprints
@@ -1640,7 +1641,7 @@ impl<'a> Run<'a> {
         let after_merge = boundaries.heap_bytes();
         passes.boundary_heap_bytes = after_merge as u64;
         let additional = after_merge.saturating_sub(before_merge);
-        areas::reserve(
+        reserve(
             &mut memory,
             additional,
             self.options.force,
@@ -1735,7 +1736,7 @@ impl<'a> Run<'a> {
                 self.progress.check()?;
                 if within(extracts.as_deref(), point) {
                     let cell = footprint::Footprint::cell(point[0], point[1]);
-                    found.entry(areas::atom_block_key(cell)).or_insert(cell);
+                    found.entry(block_of(cell)).or_insert(cell);
                 }
                 Ok(())
             },
@@ -2441,8 +2442,8 @@ impl<'a> Run<'a> {
         } = indexing;
         let (mut sealed, mut stats) = sealing.finish()?;
         sealed.add_sections([NewSection {
-            name: areas::runtime::SECTION.into(),
-            version: areas::runtime::VERSION,
+            name: pack::areas::SECTION.into(),
+            version: pack::areas::VERSION,
             content: Content::Scratch(atoms),
         }])?;
         stats.sections = sealed.section_bytes();
@@ -2576,7 +2577,7 @@ impl<'a> Run<'a> {
         report.checkpoints = self.checkpoints.clone();
         let audit = self.build.audit.state()?;
         let mut footprint_memory = Reservation::empty(&self.memory);
-        areas::reserve(
+        reserve(
             &mut footprint_memory,
             self.footprints
                 .iter()
@@ -2902,7 +2903,7 @@ impl Restore<'_> {
         )?;
         let saved = SpoolFile::restore(self.scratch, saved)?;
         let boundaries = BoundarySet::load(&saved, index)?;
-        areas::reserve(
+        reserve(
             &mut memory,
             boundaries.heap_bytes(),
             self.forced,
@@ -3099,8 +3100,8 @@ impl Restore<'_> {
                     sample: self.sample()?,
                     atoms: ScratchFile::reopen(
                         self.scratch,
-                        areas::runtime::STAGED_LABEL,
-                        areas::runtime::STAGED,
+                        pack::areas::STAGED_LABEL,
+                        pack::areas::STAGED,
                         atom_bytes,
                     )?,
                     started: None,
@@ -10199,7 +10200,7 @@ mod tests {
             Reader::open(pack)
                 .expect("open the sealed Pack")
                 .container()
-                .raw_section(areas::runtime::SECTION)
+                .raw_section(pack::areas::SECTION)
                 .expect("reverse atom section")
                 .to_vec()
         };

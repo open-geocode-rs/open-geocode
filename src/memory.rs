@@ -3,7 +3,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{alloc, resources::Resources};
+use crate::{
+    alloc,
+    error::{Error, Result},
+    resources::Resources,
+};
 
 const HEAP_CEILING_PERCENT: u64 = 85;
 const MIN_FAIR_SHARE_BYTES: usize = 16 << 20;
@@ -250,6 +254,24 @@ impl Drop for Spillable {
             .spillable
             .fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+pub(crate) fn reserve(
+    memory: &mut Reservation,
+    bytes: usize,
+    forced: bool,
+    action: &str,
+) -> Result<()> {
+    if bytes == 0 || memory.try_grow(bytes) {
+        return Ok(());
+    }
+    if forced {
+        memory.force_grow(bytes);
+        return Ok(());
+    }
+    Err(Error::OutOfResources(format!(
+        "{action} needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
+    )))
 }
 
 #[cfg(test)]

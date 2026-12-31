@@ -7,8 +7,9 @@ use rstar::{AABB, RTree, RTreeObject};
 
 use super::scalar::Scalar;
 
+use crate::pack::areas::block::Bounds;
+
 pub(super) type Point = [Scalar; 2];
-pub(super) type Bounds = [i32; 4];
 
 pub(super) fn integer(value: i32) -> Scalar {
     i128::from(value).into()

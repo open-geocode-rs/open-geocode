@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::error::Result;
+use crate::{error::Result, pack::areas::block::Bounds};
 
 use super::{
-    geometry::{Bounds, Point, average, corner, integer, midpoint},
+    geometry::{Point, average, corner, integer, midpoint},
     scalar::Scalar,
 };
 

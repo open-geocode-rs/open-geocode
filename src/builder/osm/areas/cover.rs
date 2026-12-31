@@ -17,17 +17,15 @@ use crate::{
     },
     error::{Error, IoPathExt, Result},
     memory::MemoryBudget,
+    pack::areas::{
+        Frame,
+        block::{AtomBlock, CoordinateUse, FRAME_COLUMNS, FRAME_ROWS},
+    },
     pinned,
     search::structured::cell_box,
 };
 
-use super::{
-    Pin,
-    block::{AtomBlock, CoordinateUse},
-    fetch,
-    frame::{self, FRAME_COLUMNS, FRAME_ROWS},
-    locations,
-};
+use super::{Pin, fetch, frame, locations};
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Held {
@@ -137,7 +135,7 @@ fn overlaps_bounds(outline: &Outline, bounds: [f64; 4]) -> bool {
 
 fn block_counts(
     rows: &[super::super::boundary::BoundaryCandidate],
-    frames: &[frame::Frame<'_>],
+    frames: &[Frame<'_>],
     outlines: &[Outline],
     regions: usize,
 ) -> Result<Counts> {

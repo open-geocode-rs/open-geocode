@@ -2,18 +2,23 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use geo::{Covers, LineString, Point, Polygon};
 
-use crate::{search::structured::cell, test_support::TempDir};
+use crate::{
+    geo::fixed,
+    pack::areas::block::{CoordinateUse, block_of, frame_key},
+    search::structured::cell,
+    test_support::TempDir,
+};
 
 use super::{
     super::{
         address::collect_clean_tags,
-        boundary::{AssetGeometry, AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
-        containment::fixed,
+        boundary::{
+            AssetGeometry, AssetIssues, AssetOutline, BoundaryBuilder, BoundaryCandidate, Vertex,
+        },
         test_pbf::{TestElement, node, relation, way, write_pbf, write_pbf_with_relation_members},
     },
-    AtomBlock, Index, Layout, Report, Scratch,
-    block::{CoordinateUse, block_of},
-    build, build_from, build_verified, frame, fs, read_atom_block, write_asset,
+    AtomBlock, Index, Layout, Report, Scratch, build, build_from, build_verified, frame, fs,
+    read_atom_block, write_asset,
 };
 
 const STEM: &str = "admin-areas-2026-10-26";
@@ -172,7 +177,7 @@ fn encoded_blocks(output: &std::path::Path) -> Vec<(Vec<u8>, u64)> {
         .collect()
 }
 
-fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
+fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock<BoundaryCandidate>> {
     encoded_blocks(output)
         .into_iter()
         .map(|(bytes, size)| {
@@ -182,7 +187,11 @@ fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
         .collect()
 }
 
-fn lookup(blocks: &BTreeMap<[u32; 2], AtomBlock>, lon: f64, lat: f64) -> Vec<i64> {
+fn lookup(
+    blocks: &BTreeMap<[u32; 2], AtomBlock<BoundaryCandidate>>,
+    lon: f64,
+    lat: f64,
+) -> Vec<i64> {
     let [x, y] = [lon, lat].map(fixed);
     blocks
         .get(&block_of(cell(x, y)))
@@ -210,7 +219,7 @@ static WORLD_ASSET: LazyLock<TempDir> = LazyLock::new(|| {
     temp
 });
 
-static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> =
+static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock<BoundaryCandidate>>> =
     LazyLock::new(|| read_assets(&WORLD_ASSET.join("asset")));
 
 #[test]
@@ -236,7 +245,7 @@ fn pack_frames_preserve_memberships_across_cell_spans_and_block_seams() {
         for y in (-100_000..=100_000).step_by(3_907).chain([-1, 0, 1]) {
             let expected = lookup(&WORLD, f64::from(x) * 1e-7, f64::from(y) * 1e-7);
             let actual = split
-                .get(&super::frame::frame_key(cell(x, y)))
+                .get(&frame_key(cell(x, y)))
                 .and_then(|block| block.containing_areas(x, y))
                 .into_iter()
                 .flatten()
@@ -288,8 +297,8 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
         assert_eq!(lookup(&WORLD, x, y), expected, "{x}, {y}");
     }
     assert_eq!(lookup(&WORLD, 0.0, 0.004), [101, 102, 103]);
-    let south = super::frame::frame_key(cell(fixed(0.025), -1));
-    let north = super::frame::frame_key(cell(fixed(0.025), 0));
+    let south = frame_key(cell(fixed(0.025), -1));
+    let north = frame_key(cell(fixed(0.025), 0));
     assert_ne!(south, north);
     assert_eq!(lookup(&WORLD, 0.025, 0.0), [106, 107]);
     let key = cell(0, 0);

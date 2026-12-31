@@ -14,29 +14,29 @@ use crate::{
     builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
-    memory::{MemoryBudget, Reservation},
+    geo::fixed,
+    memory::{MemoryBudget, Reservation, reserve},
+    pack::areas::{
+        block::{AtomBlock, block_of},
+        nesting::{NestingCheck, NestingReport},
+    },
     pinned,
     record::PlaceLayer,
     search::structured::{cell, cell_box},
 };
 
-mod block;
 mod cover;
 mod faces;
 mod frame;
 mod geometry;
-mod nesting;
 mod osmium;
 mod overlay;
 mod places;
 mod reader;
 #[cfg(test)]
 mod reference;
-pub(crate) mod runtime;
 mod samples;
 mod scalar;
-use nesting::ChainCheck;
-pub use nesting::ChainReport;
 pub(super) use places::PlacePoint;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
@@ -49,13 +49,12 @@ pub(crate) mod pack_tests;
 #[cfg(test)]
 mod tests;
 
-pub(super) use block::{AtomBlock, block_of as atom_block_key};
 pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
     boundary::{BoundaryCandidate, BoundarySet, assign_tiers, country_codes_for, link_towns},
-    containment::{Shapes, fixed},
+    containment::Shapes,
     locations,
 };
 
@@ -347,24 +346,6 @@ fn offline_asset_help(error: Error, cache: &Path) -> Error {
     }
 }
 
-pub(super) fn reserve(
-    memory: &mut Reservation,
-    bytes: usize,
-    forced: bool,
-    action: &str,
-) -> Result<()> {
-    if bytes == 0 || memory.try_grow(bytes) {
-        return Ok(());
-    }
-    if forced {
-        memory.force_grow(bytes);
-        return Ok(());
-    }
-    Err(Error::OutOfResources(format!(
-        "{action} needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
-    )))
-}
-
 pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {
     build_verified(input, output, date, 0)
 }
@@ -542,7 +523,7 @@ struct Report {
     repeated_area_row_bytes: u64,
     included_areas: usize,
     verification: overlay::VerificationReport,
-    named_chains: ChainReport,
+    named_chains: NestingReport,
 }
 
 impl Report {
@@ -696,7 +677,10 @@ impl Continuity {
     }
 }
 
-pub(super) fn read_atom_block(compressed: &[u8], decoded_bytes: u64) -> Result<AtomBlock> {
+pub(super) fn read_atom_block(
+    compressed: &[u8],
+    decoded_bytes: u64,
+) -> Result<AtomBlock<BoundaryCandidate>> {
     frame::decode(compressed, decoded_bytes)
 }
 
@@ -748,12 +732,12 @@ fn write_asset(
     {
         let point = candidate.representative().map(fixed);
         countries
-            .entry(atom_block_key(cell(point[0], point[1])))
+            .entry(block_of(cell(point[0], point[1])))
             .or_default()
             .push((point, candidate));
     }
     let mut raw = Vec::new();
-    let mut chains = ChainCheck::default();
+    let mut chains = NestingCheck::default();
     let totals = overlay::blocks(
         candidates,
         shapes,

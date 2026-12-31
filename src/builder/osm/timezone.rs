@@ -18,10 +18,11 @@ use serde::{
 use crate::{
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
+    geo::fixed,
 };
 
 use super::containment::{
-    ShapeRef, ShapeWriter, Shapes, covers, encode_rings, fixed, interior_point, near_outline,
+    ShapeRef, ShapeWriter, Shapes, covers, encode_rings, interior_point, near_outline,
     outline_within, ring_extents, ring_vertices,
 };
 
