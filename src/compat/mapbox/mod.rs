@@ -400,9 +400,13 @@ fn point_country(collection: &ReverseCollection) -> Option<&str> {
 }
 
 fn keep_countries(collection: &mut ReverseCollection, countries: &[String]) {
+    let asked = |code: &str| countries.iter().any(|asked| asked == code);
     let kept = countries.is_empty()
-        || point_country(collection)
-            .is_some_and(|code| countries.iter().any(|asked| asked == code));
+        || point_country(collection).is_some_and(asked)
+        || collection
+            .features
+            .first()
+            .is_some_and(|nearest| crate::compat::in_territory(&nearest.properties.common, asked));
     if !kept {
         collection.features.clear();
     }

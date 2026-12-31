@@ -930,6 +930,19 @@ pub(crate) fn country_of(pack: &Reader, record_id: RowIndex) -> Result<Option<Co
     }))
 }
 
+pub(crate) fn in_countries(pack: &Reader, record: RowIndex, asked: &[String]) -> Result<bool> {
+    let wanted = |code: &CountryCode| {
+        asked
+            .iter()
+            .any(|asked| CountryCode::parse(asked).as_ref() == Some(code))
+    };
+    Ok(asked.iter().all(|asked| asked.trim().is_empty())
+        || country_of(pack, record)?.as_ref().is_some_and(wanted)
+        || pack
+            .territories(record, &pack.enclosing_areas(record)?)
+            .any(wanted))
+}
+
 pub(super) fn reaches(importance: u8, distance_m: f64) -> bool {
     reach_tier(importance, Some(distance_m), true) > Tier::Out
 }

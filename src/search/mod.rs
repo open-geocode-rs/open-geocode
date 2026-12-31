@@ -2780,7 +2780,9 @@ impl ParcelStatistics {
             .filter(|(_, count)| *count > 0)
         {
             if country.ord_to_str(ordinal as u64, &mut code)? {
-                *self.by_country.entry(code.clone()).or_default() += count;
+                for code in code.split(' ') {
+                    *self.by_country.entry(code.to_string()).or_default() += count;
+                }
             }
         }
         Ok(())
@@ -4391,22 +4393,7 @@ fn in_scope(
     if !Filters::new(None, &[], options.bbox).admit(hit) {
         return Ok(false);
     }
-    let wanted = options
-        .countries
-        .iter()
-        .map(|country| country.trim())
-        .filter(|country| !country.is_empty())
-        .collect::<Vec<_>>();
-    if wanted.is_empty() {
-        return Ok(true);
-    }
-    Ok(
-        reach::country_of(pack, hit.record_id)?.is_some_and(|country| {
-            wanted
-                .iter()
-                .any(|wanted| wanted.eq_ignore_ascii_case(country.as_str()))
-        }),
-    )
+    reach::in_countries(pack, hit.record_id, &options.countries)
 }
 
 mod listing;

@@ -10,6 +10,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
+    country::CountryCode,
     licences::OSM_DATASET,
     pack::{LanguageNames, Reader, RowIndex, Summary, name_as, text_index::street_search_text},
     record::chain::Covering,
@@ -343,6 +344,8 @@ pub struct Common {
     pub hierarchy: Vec<HierarchyArea>,
     #[serde(skip)]
     pub(crate) covering: Covering,
+    #[serde(skip)]
+    pub(crate) territories: Vec<CountryCode>,
     pub source: Source,
     /// The result's name in each further language `lang` asks for, by the
     /// code as asked. Present only when `lang` names more than one language
@@ -2006,6 +2009,8 @@ fn common(
     };
     let tiger_block_left = side(b'L')?;
     let tiger_block_right = side(b'R')?;
+    let mut around = covering.with_the_areas_nearby();
+    around.extend(contexts.pack.enclosing_areas(record_id)?);
     Ok(Common {
         tiger_range,
         tiger_block,
@@ -2043,6 +2048,7 @@ fn common(
         context,
         hierarchy: Vec::new(),
         covering: covering.clone(),
+        territories: (contexts.pack.territories(record_id, &around).copied()).collect(),
         source: Source {
             dataset: summary.source.dataset,
         },

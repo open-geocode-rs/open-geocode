@@ -402,7 +402,7 @@ fn scan(map: &Map<Bytes>, word: &str, countries: &[String], visit: &mut Visit<'_
 #[derive(Debug, Default)]
 pub(crate) struct Keyed {
     pub(crate) cell: u32,
-    pub(crate) country: String,
+    pub(crate) countries: Vec<String>,
     pub(crate) streets: Vec<String>,
     pub(crate) canonical: Vec<String>,
     pub(crate) second_keys: u64,
@@ -499,30 +499,30 @@ fn key_chunk(source: &KeySource, areas: &AreaNames, begin: DocId, end: DocId) ->
         cells.push(keyed.cell);
         keyed_documents += u64::from(!keyed.streets.is_empty());
         second_keys += keyed.second_keys;
-        let country = keyed.country.as_str();
-        for street in &keyed.streets {
-            keyed_values.add(STREET_TAG, [street, country], &[doc]);
-        }
-        if keyed.cells.is_empty() {
-            continue;
-        }
-        for street in &keyed.canonical {
-            keyed_values.add(CELL_TAG, [country, street], &keyed.cells);
-        }
-        for name in &keyed.names {
-            keyed_values.add(PLACE_TAG, [name, country], &keyed.cells);
-        }
-        if keyed.areas.is_empty() {
-            continue;
-        }
-        let index = if let Some(index) = countries.iter().position(|held| held == country) {
-            index
-        } else {
-            countries.push(keyed.country);
-            countries.len() - 1
-        };
-        for area in keyed.areas {
-            add_values(area_cells.entry((area, index)).or_default(), &keyed.cells);
+        for country in keyed.countries {
+            for street in &keyed.streets {
+                keyed_values.add(STREET_TAG, [street, &country], &[doc]);
+            }
+            if keyed.cells.is_empty() {
+                continue;
+            }
+            for street in &keyed.canonical {
+                keyed_values.add(CELL_TAG, [&country, street], &keyed.cells);
+            }
+            for name in &keyed.names {
+                keyed_values.add(PLACE_TAG, [name, &country], &keyed.cells);
+            }
+            if keyed.areas.is_empty() {
+                continue;
+            }
+            let index = countries.iter().position(|held| *held == country);
+            let index = index.unwrap_or_else(|| {
+                countries.push(country);
+                countries.len() - 1
+            });
+            for &area in &keyed.areas {
+                add_values(area_cells.entry((area, index)).or_default(), &keyed.cells);
+            }
         }
     }
     for ((area, index), mut cells) in area_cells {

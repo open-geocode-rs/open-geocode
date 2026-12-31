@@ -148,7 +148,7 @@ Downloads the extract again, even if one is already on disk.
 Every build trains its address parser on a [versioned set of typed queries](https://github.com/open-geocode-rs/open-geocode/releases/tag/typed-queries-2026-11).
 The first build verifies and caches it under `<pack>/typed-queries`, a download of about 6 MB.
 
-From og 1.2.0, every build also takes its admin and place areas from a [pinned planet snapshot](https://github.com/open-geocode-rs/open-geocode/releases/tag/admin-areas-2026-12-21).
+From og 1.2.0, every build also takes its admin and place areas from a [pinned planet snapshot](https://github.com/open-geocode-rs/open-geocode/releases/tag/admin-areas-2026-12-21-r2).
 The first build downloads the snapshot's index and only the data blocks its region needs, and caches them under `<pack>/admin-areas`.
 A Monaco build downloads about 6.7 MB.
 

@@ -740,19 +740,7 @@ impl TextSearcher {
         if options.bbox.is_some_and(|bbox| !bbox.contains(lon, lat)) {
             return Ok(false);
         }
-        let mut countries = options
-            .countries
-            .iter()
-            .map(|country| country.trim())
-            .filter(|country| !country.is_empty())
-            .peekable();
-        if countries.peek().is_none() {
-            return Ok(true);
-        }
-        let Some(country) = reach::country_of(&self.pack, record)? else {
-            return Ok(false);
-        };
-        Ok(countries.any(|wanted| wanted.eq_ignore_ascii_case(country.as_str())))
+        reach::in_countries(&self.pack, record, &options.countries)
     }
 
     fn famed_named(

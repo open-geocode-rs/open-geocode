@@ -1313,7 +1313,7 @@ fn build_schema() -> (Schema, Fields) {
     );
     let country_code = builder.add_text_field(
         COUNTRY_CODE_FIELD,
-        exact_string_options().set_fast(Some("raw")),
+        exact_options("whitespace").set_fast(Some("raw")),
     );
     let kind = builder.add_text_field(KIND_FIELD, exact_string_options());
     let min_lon = builder.add_i64_field(MIN_LON_FIELD, FAST);
@@ -1400,9 +1400,13 @@ fn autocomplete_subject_text_options() -> TextOptions {
 }
 
 fn exact_string_options() -> TextOptions {
+    exact_options("raw")
+}
+
+fn exact_options(tokenizer: &str) -> TextOptions {
     STRING.set_indexing_options(
         TextFieldIndexing::default()
-            .set_tokenizer("raw")
+            .set_tokenizer(tokenizer)
             .set_index_option(IndexRecordOption::Basic)
             .set_fieldnorms(false),
     )

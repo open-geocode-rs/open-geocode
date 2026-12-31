@@ -12,7 +12,7 @@ use super::{
     block::{AtomBlock, CoordinateUse, block_of, number},
 };
 
-const MAGIC: &[u8] = b"OGATOMS2";
+const MAGIC: &[u8] = b"OGATOMS3";
 pub(super) const FRAME_ROWS: u32 = 8;
 pub(super) const FRAME_COLUMNS: u32 = 32;
 const LEVEL: i32 = 19;

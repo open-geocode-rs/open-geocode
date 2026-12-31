@@ -331,22 +331,13 @@ impl PlaceSearch<'_> {
             ));
         }
         let (label, text) = &runs[sought];
-        let countries = filters
-            .countries
-            .iter()
-            .map(|country| country.trim())
-            .filter(|country| !country.is_empty())
-            .collect::<Vec<_>>();
         let mut candidates = Vec::new();
         for &id in &readings[sought] {
             let entry = table.entry(id)?;
-            let admitted = countries.is_empty()
-                || entry.country.is_some_and(|country| {
-                    countries
-                        .iter()
-                        .any(|asked| asked.eq_ignore_ascii_case(country.as_str()))
-                });
-            if postal(*label, &entry) && admitted {
+            if postal(*label, &entry)
+                && let Some(row) = entry.row
+                && reach::in_countries(queries.pack, row, filters.countries)?
+            {
                 candidates.push(id);
             }
         }
@@ -2235,15 +2226,8 @@ mod tests {
                 .point
                 .is_some_and(|point| bbox.contains(point.lon, point.lat))
         });
-        let country = options.countries.is_empty()
-            || reach::country_of(pack, hit.record_id)
-                .expect("country")
-                .is_some_and(|code| {
-                    options
-                        .countries
-                        .iter()
-                        .any(|wanted| wanted == code.as_str())
-                });
+        let country =
+            reach::in_countries(pack, hit.record_id, &options.countries).expect("country");
         layer && bbox && country
     }
 

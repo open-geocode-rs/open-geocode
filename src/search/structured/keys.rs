@@ -88,7 +88,8 @@ impl KeySource {
             }
             Ok(text)
         };
-        keyed.country = first(&columns.country_code)?;
+        let countries = first(&columns.country_code)?;
+        keyed.countries = countries.split(' ').map(String::from).collect();
         let extent = columns.extent.extent(doc);
         let record = records.record(record_id)?;
         if matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()) {

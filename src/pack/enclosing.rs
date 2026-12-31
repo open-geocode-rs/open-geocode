@@ -1,17 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
     container::{Bytes, Container, Writer},
+    country::CountryCode,
     error::{Error, Result},
     pack::RowIndex,
     util::codec::{get_opt_string, get_u64, put_opt_str, put_u64},
 };
 
 pub(crate) const SECTION: &str = "context/enclosing";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AreaTags {
@@ -21,6 +22,8 @@ pub struct AreaTags {
     pub boundary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
+    #[serde(skip)]
+    pub territory: Option<CountryCode>,
 }
 
 impl AreaTags {
@@ -31,6 +34,7 @@ impl AreaTags {
                 .and_then(|level| level.trim().parse().ok()),
             boundary: tags.get("boundary").cloned(),
             place: tags.get("place").cloned(),
+            territory: None,
         }
     }
 
@@ -46,6 +50,7 @@ impl AreaTags {
         for tag in [&self.boundary, &self.place] {
             put_opt_str(out, tag.as_deref());
         }
+        put_u64(out, self.territory.map_or(0, |code| code.to_u16().into()));
     }
 
     pub(crate) fn get(input: &mut &[u8]) -> Result<Self> {
@@ -56,6 +61,7 @@ impl AreaTags {
                 .transpose()?,
             boundary: get_opt_string(input)?,
             place: get_opt_string(input)?,
+            territory: CountryCode::from_u16(get_u64(input)?.try_into()?),
         })
     }
 }
@@ -87,6 +93,7 @@ pub(crate) struct Reader {
     bytes: Bytes,
     lists: Vec<usize>,
     tags: Vec<(RowIndex, usize)>,
+    pub(crate) territories: HashMap<RowIndex, CountryCode>,
 }
 
 impl Reader {
@@ -130,6 +137,7 @@ impl Reader {
         }
         let count = counted(&mut input, "tagged areas")?;
         let mut tags: Vec<(RowIndex, usize)> = Vec::with_capacity(count);
+        let mut territories = HashMap::new();
         for _ in 0..count {
             let area = get_u64(&mut input)?;
             if area >= records || tags.last().is_some_and(|(last, _)| *last >= area) {
@@ -138,7 +146,11 @@ impl Reader {
                 )));
             }
             tags.push((area, offset(input)));
-            AreaTags::get(&mut input)?;
+            territories.extend(
+                AreaTags::get(&mut input)?
+                    .territory
+                    .map(|code| (area, code)),
+            );
         }
         if !input.is_empty() {
             return Err(corrupt(format!(
@@ -146,7 +158,12 @@ impl Reader {
                 input.len()
             )));
         }
-        Ok(Some(Self { bytes, lists, tags }))
+        Ok(Some(Self {
+            bytes,
+            lists,
+            tags,
+            territories,
+        }))
     }
 
     pub(crate) fn areas(&self, tuple_id: u32) -> Result<Vec<RowIndex>> {
@@ -177,6 +194,7 @@ impl AreaTags {
             admin_level: level,
             boundary: text(boundary),
             place: text(place),
+            territory: None,
         }
     }
 }
@@ -206,7 +224,13 @@ mod tests {
                 1,
                 AreaTags::of(Some("city"), Some("administrative"), Some(8)),
             ),
-            (2, AreaTags::of(Some(" City "), Some(""), None)),
+            (
+                2,
+                AreaTags {
+                    territory: CountryCode::parse("PR"),
+                    ..AreaTags::of(Some(" City "), Some(""), None)
+                },
+            ),
             (3, AreaTags::default()),
         ]);
         let reader = open(|pack| write(pack, &[vec![7, 2, 9], vec![]], &tags), 2, 10);
@@ -221,11 +245,13 @@ mod tests {
         );
         let found = [1, 2, 3].map(|area| reader.tags(area).unwrap());
         assert_eq!(found, [tags.get(&1).cloned(), tags.get(&2).cloned(), None]);
+        let territories = tags.get(&2).unwrap().territory.map(|code| (2, code));
+        assert_eq!(reader.territories, HashMap::from_iter(territories));
     }
 
     #[test]
     fn a_damaged_section_is_refused_with_what_is_wrong() {
-        let good = [2, 2, 1, 2, 1, 3, 1, 3, 9, 0, 0];
+        let good = [2, 2, 1, 2, 1, 3, 1, 3, 9, 0, 0, 0];
         let padded = [&good[..], &[0]].concat();
         let cases: [(&[u8], [u64; 2], &str); 5] = [
             (
@@ -240,7 +266,7 @@ mod tests {
                 "says 100 areas, more than its 1 bytes can hold",
             ),
             (
-                &[0, 2, 3, 0, 0, 0, 2, 0, 0, 0],
+                &[0, 2, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0],
                 [0, 4],
                 "tags record 2 out of order or past the Pack's 4 records",
             ),
