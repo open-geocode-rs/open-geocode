@@ -517,7 +517,7 @@ pub(super) fn document_country(
     let mut code = String::new();
     for ord in column.term_ords(doc.doc_id) {
         if column.ord_to_str(ord, &mut code)? {
-            return Ok(CountryCode::parse(&code));
+            return Ok(code.split(' ').next().and_then(CountryCode::parse));
         }
     }
     Ok(None)

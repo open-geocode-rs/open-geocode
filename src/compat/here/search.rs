@@ -7,7 +7,10 @@ use axum::{
 use serde::Serialize;
 
 use crate::{
-    api::{ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection, Search, SearchType},
+    api::{
+        Common, ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection, Search,
+        SearchType,
+    },
     compat::{Args, decode_id, native},
     http::bounds::MAX_SEARCH_LIMIT,
     http::server::AppState,
@@ -805,13 +808,13 @@ impl Near {
         }
     }
 
-    fn admits_coordinate_result(&self, item: &Item) -> bool {
+    fn admits_coordinate_result(&self, common: &Common, item: &Item) -> bool {
         match &self.area {
-            Some(Area::Countries(countries)) => item
-                .address
-                .country_code
-                .and_then(crate::iso::alpha2_of)
-                .is_some_and(|code| countries.contains(&code)),
+            Some(Area::Countries(countries)) => {
+                let asked = |code: &str| countries.contains(&code);
+                let country = item.address.country_code.and_then(crate::iso::alpha2_of);
+                country.is_some_and(asked) || crate::compat::in_territory(common, asked)
+            }
             Some(Area::Bbox([west, south, east, north])) => item.position.is_some_and(|point| {
                 (*west..=*east).contains(&point.lng) && (*south..=*north).contains(&point.lat)
             }),
@@ -1136,16 +1139,19 @@ pub(super) async fn discover(
                 native::reverse(&state, Args::from(fields).maybe("lang", params.lang()))
                     .await
                     .map_err(Gs7Error::of)?;
-            let items = reverse_features(&collection)
+            let items = collection
+                .features
                 .iter()
-                .map(|feature| {
-                    item(feature)
+                .filter_map(|found| {
+                    let feature = &Feature::from(found);
+                    let item = item(feature)
                         .without_scoring()
                         .with_details(feature)
                         .distance_from(near.center)
-                        .with_time_zone(feature, shows(&params, "tz"))
+                        .with_time_zone(feature, shows(&params, "tz"));
+                    near.admits_coordinate_result(&found.properties.common, &item)
+                        .then_some(item)
                 })
-                .filter(|item| near.admits_coordinate_result(item))
                 .collect();
             return Ok(page(along(items, corridor.as_ref()), offset, limit, false));
         }

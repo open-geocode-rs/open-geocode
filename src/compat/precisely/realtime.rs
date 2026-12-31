@@ -14,6 +14,7 @@ use super::{
     result::{Autocomplete, Candidate, Feature, FoundBy, Product},
 };
 use crate::{
+    api::Common,
     compat::{Args, VendorError, decode_id, native},
     http::server::AppState,
     http::{
@@ -393,19 +394,18 @@ pub(super) async fn reverse(
                 let features = collection
                     .features
                     .iter()
-                    .map(Feature::from)
-                    .filter(|feature| {
+                    .map(|found| (Feature::from(found), &found.properties.common))
+                    .filter(|(feature, _)| {
                         feature
                             .distance_m()
                             .is_none_or(|distance| distance <= radius_m)
                     })
-                    .filter(|feature| {
-                        wanted.as_deref().is_none_or(|wanted| {
-                            feature
-                                .country_code()
-                                .is_some_and(|code| code.eq_ignore_ascii_case(wanted))
-                        })
+                    .filter(|(feature, common)| {
+                        wanted
+                            .as_deref()
+                            .is_none_or(|wanted| lies_in(feature, common, wanted))
                     })
+                    .map(|(feature, _)| feature)
                     .collect::<Vec<_>>();
                 let results = features
                     .iter()
@@ -468,6 +468,11 @@ pub(super) async fn lookup(
     ))
 }
 
+fn lies_in(feature: &Feature, common: &Common, wanted: &str) -> bool {
+    let asked = |code: &str| code.eq_ignore_ascii_case(wanted);
+    feature.country_code().is_some_and(asked) || crate::compat::in_territory(common, asked)
+}
+
 async fn lookup_key(
     state: &AppState,
     value: &str,
@@ -499,7 +504,7 @@ async fn lookup_key(
     match native::by_id(state, &named, lang).await {
         Ok(Some(hit)) => {
             let feature = Feature::from(&hit);
-            if feature.country_code() == Some(code.as_str()) {
+            if lies_in(&feature, &hit.properties.common, &code) {
                 Outcome::answered(
                     None,
                     vec![feature.unasked_candidate(FoundBy::Key).in_language(lang)],

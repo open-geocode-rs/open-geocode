@@ -460,9 +460,10 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
          minimum = 0, maximum = 50),
         ("country" = Option<String>, Query,
          description = "Return only results in these countries, as comma-separated \
-                        ISO 3166-1 alpha-2 codes. A code that is not two letters \
-                        returns `400`. A code the Pack does not cover returns no \
-                        results.",
+                        ISO 3166-1 alpha-2 codes. A place in a territory with a \
+                        code of its own is in both: `PR` and `US` each find San \
+                        Juan. A code that is not two letters returns `400`. A \
+                        code the Pack does not cover returns no results.",
          example = "NL"),
         ("focus" = Option<String>, Query,
          description = "Point to prefer results near, as `lon,lat`. Breaks ties \
@@ -917,9 +918,10 @@ fn text_request(params: TextParams) -> Result<TextSearchOptions, Problem> {
                         returns `400`."),
         ("country" = Option<String>, Query,
          description = "Return only results in these countries, as comma-separated \
-                        ISO 3166-1 alpha-2 codes. A code that is not two letters \
-                        returns `400`. A code the Pack does not cover returns no \
-                        results.",
+                        ISO 3166-1 alpha-2 codes. A place in a territory with a \
+                        code of its own is in both: `PR` and `US` each find San \
+                        Juan. A code that is not two letters returns `400`. A \
+                        code the Pack does not cover returns no results.",
          example = "NZ,AU"),
         ("focus" = Option<String>, Query,
          description = "Point to prefer results near, as `lon,lat`. Breaks ties \
@@ -3783,9 +3785,10 @@ fn place_named(
                         returns `400`."),
         ("country" = Option<String>, Query,
          description = "Return only results in these countries, as comma-separated \
-                        ISO 3166-1 alpha-2 codes. A code that is not two letters \
-                        returns `400`. A code the Pack does not cover returns no \
-                        results.",
+                        ISO 3166-1 alpha-2 codes. A place in a territory with a \
+                        code of its own is in both: `PR` and `US` each find San \
+                        Juan. A code that is not two letters returns `400`. A \
+                        code the Pack does not cover returns no results.",
          example = "NZ,AU"),
         ("lang" = Option<String>, Query,
          description = "Languages to name results and their areas in, as \

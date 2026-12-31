@@ -794,6 +794,39 @@ Rejected.
 - **A plain term query for the country filter.** It would add its own BM25 score to every hit, and that score depends on how many records the country holds, so the same query would rank differently filtered than unfiltered.
   That brings the cross-index score comparison problem back inside one index.
 
+### A territory answers to its own country code and to its country's
+
+Where. `territory_code_from_tags` in `src/builder/osm/boundary.rs`, `territories` in `src/pack/mod.rs`, `in_countries` in `src/search/reach.rs` and `in_territory` in `src/compat/mod.rs`.
+
+ISO 3166-1 gives some areas inside a country a code of their own, such as `PR` for Puerto Rico and `HK` for Hong Kong.
+OpenStreetMap maps them inside the outline of the country, so San Juan lies in the United States and in Puerto Rico.
+A record is filed under the code of its country, and under the `ISO3166-1:alpha2` of itself and of every area around it that is not a country.
+`country=PR` and `country=US` both find San Juan.
+The code travels with the other tags of the area, from the admin areas snapshot to the Pack.
+The country of the answer stays the United States, and the region keeps its ISO 3166-2 code.
+The HERE, Mapbox and Precisely endpoints filter the answers to a coordinate or an id themselves.
+They accept the code of the country in the answer, of any territory around the answer, and of any around the point asked about.
+The index holds the codes as one value, `US PR`, and splits it at the space.
+The code of the country stands first, because ranking reads one country per record and takes the first.
+
+What is not promised.
+
+- Antarctica, Palestine, Svalbard and Jan Mayen, the US Minor Outlying Islands and Western Sahara carry a code in OpenStreetMap only on outlines og does not keep, so their code finds nothing.
+
+Rejected.
+
+- **Make a territory its own country.** `country=US` would lose Puerto Rico, `country=FR` Réunion and `country=CN` Hong Kong, and the country of every answer there would change.
+- **A list of territories in the code.** It would have to be kept by hand, and OpenStreetMap already states the codes.
+- **Read the code from ISO 3166-2, as in `US-PR`.** Christmas Island, the Cocos Islands and Norfolk Island have no such code, and Réunion is `FR-974`.
+- **Every country outline around a point.** The outlines of Russia and Ukraine both hold Crimea, so its places would answer to both.
+- **Each code as a value of its own.** Once one record holds two values, the index stores for every record where its values start. In a Pack of 1,845,530 records the stored columns grew by 2.5 MB that way, and by 12 KB with one value.
+
+Evidence.
+
+In the outlines of 2026-12-21, 29 codes stand on an area below country level that og keeps.
+None of them could be found by its own code before.
+Pelias filters the same way, on the country or the dependency of a record.
+
 ### Per-country confidence models are shrunk toward a pooled model
 
 Where. `COUNTRY_PRIOR`, `POOLED_RIDGE` and `fit_logistic` in `src/search/confidence.rs`.

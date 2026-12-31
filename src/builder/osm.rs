@@ -5077,6 +5077,98 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_place_is_found_under_its_country_and_under_the_code_of_each_territory_around_it() {
+        let coded = |code| ("ISO3166-1:alpha2", code);
+        let part = |level, name, code| [&admin(level, name)[..], &[coded(code)]].concat();
+        let place = |name, code| vec![("place", "region"), ("name", name), coded(code)];
+        let reunion = [2.1, 0.1, 2.5, 0.5];
+        let mut map = Map::new();
+        for (id, bounds, tags) in [
+            (1, [0.0, 0.0, 1.0, 2.0], part("2", "United States", "US")),
+            (2, [0.1, 0.1, 0.5, 0.5], part("4", "Puerto Rico", "PR")),
+            (3, [2.0, 0.0, 3.0, 2.0], part("2", "France", "FR")),
+            (4, reunion, part("3", "Réunion", "RE")),
+            (5, reunion, part("6", "Réunion", "RE")),
+            (6, [4.0, 0.0, 5.0, 2.0], part("2", "Nederland", "NL")),
+            (7, [4.1, 0.1, 4.5, 0.5], place("Bonaire", "BQ")),
+            (8, [6.0, 0.0, 6.5, 1.0], part("2", "Ukraine", "UA")),
+            (9, [6.0, 0.8, 8.0, 3.0], part("2", "Russia", "RU")),
+        ] {
+            map.relation(id, bounds, &tags);
+        }
+        let mut asked: Vec<(String, String, &[&str])> = vec![
+            ("Puerto Rico".into(), "osm:relation:2".into(), &["US", "PR"]),
+            ("Bonaire".into(), "osm:relation:7".into(), &["NL", "BQ"]),
+        ];
+        let towns: [(_, _, _, _, &[_]); 4] = [
+            (10, "San Juan", "Calle Luna", [0.3, 0.3], &["US", "PR"]),
+            (11, "Cilaos", "Rue Bleue", [2.3, 0.3], &["FR", "RE"]),
+            (12, "Kralendijk", "Kaya Grandi", [4.3, 0.3], &["NL", "BQ"]),
+            (13, "Yalta", "Pushkin Street", [6.2, 0.9], &["UA"]),
+        ];
+        for (id, town, street, [lat, lon], codes) in towns {
+            let around = [lat - 0.05, lon - 0.05, lat + 0.05, lon + 0.05];
+            map.relation(id, around, &admin("8", town));
+            let house = [("addr:housenumber", "10"), ("addr:street", street)];
+            let house = format!("osm:node:{}", map.point(lat, lon, &house));
+            asked.push((town.into(), format!("osm:relation:{id}"), codes));
+            asked.push((format!("10 {street}"), house.clone(), codes));
+            asked.push((format!("10 {street}, {town}"), house, codes));
+        }
+        let house = |number, street| [("addr:housenumber", number), ("addr:street", street)];
+        let on_the_shore = [&house("1", "Shore Road")[..], &[("addr:postcode", "00901")]].concat();
+        map.point(0.3, 0.4997, &on_the_shore);
+        map.point(0.2, 0.5003, &house("2", "Border Road"));
+        let (dir, pack) = map.build("territories");
+        let searcher = TextSearcher::from_pack(Arc::new(pack)).expect("searcher");
+        for (query, id, codes) in asked {
+            let others = ["US", "PR", "FR", "RE", "NL", "BQ", "UA", "RU"].into_iter();
+            let others = others.filter(|code| !codes.contains(code)).collect();
+            let own = codes.iter().map(|code| (vec![*code], Some(&id)));
+            for (countries, expected) in own.chain([(vec![], Some(&id)), (others, None)]) {
+                let countries = countries.into_iter().map(String::from).collect::<Vec<_>>();
+                let options = TextSearchOptions {
+                    countries: countries.clone(),
+                    ..search_options(&query, 10, None)
+                };
+                let geocoded = searcher.geocode_address(&crate::search::AddressGeocodeOptions {
+                    countries: countries.clone(),
+                    address: query.clone(),
+                    locality: None,
+                    region: None,
+                    postcode: None,
+                    limit: 10,
+                    layer: None,
+                });
+                let geocoded = geocoded.expect("geocode").map(|found| found.hit);
+                for (path, hits) in [
+                    ("search", searcher.search(&options).expect("search")),
+                    (
+                        "autocomplete",
+                        searcher.autocomplete_text(&options).expect("autocomplete"),
+                    ),
+                    ("geocode", Vec::from_iter(geocoded)),
+                ] {
+                    let first = hits.first().map(|hit| &hit.record.id);
+                    assert_eq!(first, expected, "{path} {query} in {countries:?}");
+                }
+            }
+        }
+
+        let state = crate::http::server::router_tests::state_for(&dir.join("pack"), true);
+        let router = crate::runtime::build_router(state, None, None);
+        for ([lat, lon], answer) in [([0.3, 0.55], "00901"), ([0.2, 0.4997], "2 Border Road")] {
+            for (code, expected) in [("US", Some(answer)), ("PR", Some(answer)), ("FR", None)] {
+                let reverse = "/compat/mapbox/search/geocode/v6/reverse";
+                let uri = format!("{reverse}?longitude={lon}&latitude={lat}&country={code}");
+                let reply = crate::http::test_reply::get_json(&router, uri).await;
+                let name = reply["features"][0]["properties"]["name"].as_str();
+                assert_eq!(name, expected, "{lat},{lon} in {code}");
+            }
+        }
+    }
+
     fn record_of(reader: &Reader, id: &str) -> RowIndex {
         reader
             .find_by_source_id(id)
@@ -7037,7 +7129,7 @@ mod tests {
         let formats = section_formats(&TOWN.pack());
         let expected = [
             ("areas/*", 5),
-            ("context/*", 2),
+            ("context/*", 3),
             ("context/*", 5),
             ("country_codes", 1),
             ("default_languages", 1),
@@ -7067,7 +7159,7 @@ mod tests {
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (16, expected.to_vec())
+            (17, expected.to_vec())
         );
     }
 

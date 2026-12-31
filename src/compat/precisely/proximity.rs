@@ -135,7 +135,7 @@ pub(super) async fn proximity_search(
         .set("layer", "address")
         .set("limit", max_results.to_string())
         .maybe("radius", radius.map(crate::compat::radius));
-    let wanted = country_code(country);
+    let country_asked = country_code(country);
     let collection = server::reverse_addresses_where(&state, args.query(), move |state, id| {
         let pack = state.pack();
         let record = pack.record_summary(id)?;
@@ -147,6 +147,7 @@ pub(super) async fn proximity_search(
         {
             return Ok(false);
         }
+        let wanted = |code: &str| code.eq_ignore_ascii_case(&country_asked);
         let context_country = pack
             .boundary_context(id)?
             .and_then(|context| {
@@ -161,10 +162,12 @@ pub(super) async fn proximity_search(
                     .address
                     .country
                     .as_deref()
-                    .is_some_and(|code| country_code(code).eq_ignore_ascii_case(&wanted))
+                    .is_some_and(|code| wanted(&country_code(code)))
             },
-            |code| code.as_str().eq_ignore_ascii_case(&wanted),
-        ))
+            |code| wanted(code.as_str()),
+        ) || pack
+            .territories(id, &pack.enclosing_areas(id)?)
+            .any(|code| wanted(code.as_str())))
     })
     .await
     .map_err(|problem| Failure::of(&problem, Some(country)).into_error(problem))?;

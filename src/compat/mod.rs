@@ -865,6 +865,10 @@ pub(crate) fn country_code(context: &crate::api::Context) -> Option<&str> {
     context.country.as_ref()?.code.as_deref()
 }
 
+pub(crate) fn in_territory(common: &crate::api::Common, asked: impl Fn(&str) -> bool) -> bool {
+    common.territories.iter().any(|code| asked(code.as_str()))
+}
+
 pub(crate) const NEAREST_HOUSE_RADIUS_M: f64 = 150.0;
 
 pub(crate) fn radius(metres: f64) -> String {
@@ -1161,6 +1165,140 @@ mod tests {
             german["items"][0]["address"]["countryName"], "Schweiz",
             "{german}"
         );
+    }
+
+    #[tokio::test]
+    async fn every_vendor_finds_a_place_under_its_country_and_under_its_territory() {
+        use crate::{
+            country::CountryCode,
+            http::server::router_tests::state_for,
+            http::test_records::{address, house, place, poi},
+            pack::{RecordContext, enclosing::AreaTags},
+            record::{PlaceLayer, context::AdminContextTuple},
+        };
+        use serde_json::json;
+
+        let dir = TempDir::new("compat-territory");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let (lon, lat) = (-66.11, 18.46);
+        let mut areas = Vec::new();
+        let mut area = |tier, name, id| {
+            let area = place(id, name, "admin_level:4", [lon, lat]);
+            writer.add_area(tier, area, &mut areas).expect("area")
+        };
+        let country = area(PlaceLayer::Country, "United States", 1);
+        let region = area(PlaceLayer::Region, "Puerto Rico", 2);
+        let code = |code| CountryCode::parse(code).expect("code");
+        writer.set_country_codes([(country, code("US"))].into());
+        let territory = AreaTags {
+            territory: Some(code("PR")),
+            ..AreaTags::default()
+        };
+        writer.set_area_tags([(region, territory)].into());
+        let context = RecordContext {
+            admin_context: AdminContextTuple::from_tiers(areas),
+            ..RecordContext::default()
+        };
+        let home = house(3, [lon, lat], address("10", "Calle Luna"));
+        let cafe = poi(4, "Quillby", "amenity:cafe", [lon, lat]);
+        for record in [home.into(), cafe.into()] {
+            writer.add(&record, Some(context.clone())).expect("record");
+        }
+        writer.finish().expect("finish");
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
+
+        let key = encode_parts(
+            "osm:node:3",
+            Some(Layer::Address),
+            "10 Calle Luna, Puerto Rico",
+        );
+        let answers = async |alpha2: &str, alpha3: &str| {
+            let here = |rest: &str| {
+                let uri = format!("/compat/here/v1/{rest}&in=countryCode:{alpha3}");
+                (uri, None, "/items")
+            };
+            let mapbox = |rest: &str| {
+                let uri = format!("/compat/mapbox/search/{rest}&country={alpha2}");
+                (uri, None, "/features")
+            };
+            let precisely = |path: &str, body: Value, results| {
+                (format!("/compat/precisely/v1/{path}"), Some(body), results)
+            };
+            let point = json!({"longitude": lon, "latitude": lat, "country": alpha3});
+            let mut found = Vec::new();
+            for (uri, body, at) in [
+                here(&format!("discover?q={lat},{lon}&at={lat},{lon}")),
+                here(&format!("discover?q=quillby&at={lat},{lon}")),
+                here(&format!("browse?at={lat},{lon}")),
+                here(&format!("autosuggest?q=quillby&at={lat},{lon}")),
+                here("autocomplete?q=calle+luna"),
+                here("geocode?q=10+calle+luna"),
+                mapbox(&format!(
+                    "geocode/v6/reverse?longitude={lon}&latitude={lat}"
+                )),
+                mapbox("geocode/v6/forward?q=10+calle+luna"),
+                mapbox(&format!(
+                    "searchbox/v1/reverse?longitude={lon}&latitude={lat}"
+                )),
+                mapbox("searchbox/v1/forward?q=quillby"),
+                mapbox(&format!("searchbox/v1/category/cafe?proximity={lon},{lat}")),
+                (
+                    "/compat/mapbox/search/geocode/v6/batch".to_string(),
+                    Some(json!([{"longitude": lon, "latitude": lat, "country": alpha2}])),
+                    "/batch/0/features",
+                ),
+                precisely(
+                    "geocode",
+                    json!({"addresses": [
+                        {"addressLines": ["10 Calle Luna"], "country": alpha3}
+                    ]}),
+                    "/responses/0/results",
+                ),
+                precisely(
+                    "autocomplete",
+                    json!({"address": {"addressLines": ["10 Calle Lun"], "country": alpha3}}),
+                    "/response/predictions",
+                ),
+                precisely(
+                    "reverse-geocode",
+                    json!({"locations": [point]}),
+                    "/responses/0/results",
+                ),
+                precisely(
+                    "lookup",
+                    json!({"keys": [{"key": key, "type": "PB_KEY", "country": alpha3}]}),
+                    "/responses/0/results",
+                ),
+                precisely(
+                    "proximity-search",
+                    json!({"preferences": {"dataset": "osm"}, "location": point}),
+                    "/response/results",
+                ),
+            ] {
+                let request = match body {
+                    None => get(&uri),
+                    Some(body) => axum::http::Request::post(&uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .expect("request"),
+                };
+                let reply = send(&router, request).await.json();
+                let results = reply.pointer(at).and_then(Value::as_array).cloned();
+                found.push((uri, results.unwrap_or_else(|| panic!("no {at} in {reply}"))));
+            }
+            found
+        };
+        let of_country = answers("US", "USA").await;
+        let of_territory = answers("PR", "PRI").await;
+        let of_neither = answers("FR", "FRA").await;
+        for ((country, territory), (uri, neither)) in
+            of_country.iter().zip(&of_territory).zip(of_neither)
+        {
+            assert!(!country.1.is_empty(), "{}", country.0);
+            assert_eq!(territory.1, country.1, "{}", territory.0);
+            assert_eq!(neither, [] as [Value; 0], "{uri}");
+        }
     }
 
     #[tokio::test]

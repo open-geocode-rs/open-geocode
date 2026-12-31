@@ -1602,7 +1602,10 @@ fn built(
             wikidata: item(tags, "wikidata"),
             inferred_country_code: country_code_from_tags(tags, layer),
             subdivision_code: subdivision_code_from_tags(tags, layer),
-            area_tags: AreaTags::from_osm(tags),
+            area_tags: AreaTags {
+                territory: territory_code_from_tags(tags, layer),
+                ..AreaTags::from_osm(tags)
+            },
             plate_code: tags.cleaned("license_plate_code"),
             default_language: tags.cleaned("default_language"),
             shape: ShapeRef::default(),
@@ -1946,6 +1949,16 @@ fn country_code_from_tags(tags: &BTreeMap<String, String>, layer: PlaceLayer) ->
     }
 
     None
+}
+
+fn territory_code_from_tags(
+    tags: &BTreeMap<String, String>,
+    layer: PlaceLayer,
+) -> Option<CountryCode> {
+    if layer == PlaceLayer::Country {
+        return None;
+    }
+    CountryCode::parse(tags.get("ISO3166-1:alpha2")?)
 }
 
 fn subdivision_code_from_tags(

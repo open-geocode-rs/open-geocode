@@ -64,7 +64,7 @@ pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
 pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
-pub const PACK_SCHEMA_VERSION: u32 = 16;
+pub const PACK_SCHEMA_VERSION: u32 = 17;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";
@@ -507,6 +507,7 @@ pub struct Writer {
     layer_counts: BTreeMap<Layer, u64>,
     context_names: Arc<HashMap<RowIndex, Vec<String>>>,
     country_codes: Arc<HashMap<RowIndex, CountryCode>>,
+    territories: Arc<HashMap<RowIndex, CountryCode>>,
     subdivision_codes: HashMap<RowIndex, String>,
     plate_codes: HashMap<RowIndex, String>,
     census_codes: HashMap<RowIndex, String>,
@@ -762,6 +763,7 @@ impl Writer {
             layer_counts: BTreeMap::new(),
             context_names: Arc::default(),
             country_codes: Arc::default(),
+            territories: Arc::default(),
             subdivision_codes: HashMap::new(),
             plate_codes: HashMap::new(),
             census_codes: HashMap::new(),
@@ -793,6 +795,11 @@ impl Writer {
     }
 
     pub fn set_area_tags(&mut self, tags: BTreeMap<RowIndex, AreaTags>) {
+        self.territories = Arc::new(
+            tags.iter()
+                .filter_map(|(area, tags)| Some((*area, tags.territory?)))
+                .collect(),
+        );
         self.contexts.set_area_tags(tags);
     }
 
@@ -855,6 +862,7 @@ impl Writer {
             fields: self.text.fields(),
             context_names: Arc::clone(&self.context_names),
             country_codes: Arc::clone(&self.country_codes),
+            territories: Arc::clone(&self.territories),
             postcode_areas: Arc::clone(&self.postcode_areas),
             parcels: Arc::from(self.records.parcel_datasets()),
         }
@@ -1849,6 +1857,16 @@ impl Reader {
         self.country_codes.get(&record_id).copied()
     }
 
+    pub(crate) fn territories<'a>(
+        &'a self,
+        record_id: RowIndex,
+        around: &'a [RowIndex],
+    ) -> impl Iterator<Item = &'a CountryCode> {
+        self.enclosing
+            .iter()
+            .flat_map(move |enclosing| territories(record_id, around, &enclosing.territories))
+    }
+
     pub fn countries_of(&self, code: CountryCode) -> Vec<RowIndex> {
         self.country_codes
             .iter()
@@ -2268,12 +2286,23 @@ impl Reader {
     }
 }
 
+fn territories<'a>(
+    record_id: RowIndex,
+    enclosing: &'a [RowIndex],
+    codes: &'a HashMap<RowIndex, CountryCode>,
+) -> impl Iterator<Item = &'a CountryCode> {
+    std::iter::once(record_id)
+        .chain(enclosing.iter().copied())
+        .filter_map(|area| codes.get(&area))
+}
+
 #[derive(Debug)]
 pub struct BatchPreparer {
     next: RowIndex,
     fields: text_index::Fields,
     context_names: Arc<HashMap<RowIndex, Vec<String>>>,
     country_codes: Arc<HashMap<RowIndex, CountryCode>>,
+    territories: Arc<HashMap<RowIndex, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
     parcels: Arc<[String]>,
 }
@@ -2311,11 +2340,21 @@ impl BatchPreparer {
                         self.country_codes.get(&country)
                     })
                     .map(CountryCode::as_str);
+                let enclosing = context
+                    .as_ref()
+                    .map_or(&[][..], |context| &context.enclosing);
+                let territories = territories(record_id, enclosing, &self.territories);
+                let mut countries = country
+                    .into_iter()
+                    .chain(territories.map(CountryCode::as_str))
+                    .collect::<Vec<_>>();
+                countries.dedup();
+                let countries = countries.join(" ");
                 let parcel = matches!(&record, Record::Address(address)
                     if self.parcels.contains(&address.source.dataset));
                 let text = text_index::TextContext {
                     names: &names,
-                    country,
+                    country: (!countries.is_empty()).then_some(&countries),
                     parcel,
                 };
                 let document =
