@@ -648,16 +648,28 @@ impl App {
             self.free_disk = resources::free_disk(&self.pack_dir());
             self.sampled = Instant::now();
         }
-        self.stopping_builds
-            .retain(|job| !job.background.is_finished());
-        self.stopping_runs
-            .retain(|run| !run.background.is_finished());
+        self.finish_stopping();
         self.tick_build();
         self.tick_batch();
         if self.batch_dirty {
             self.refresh_batch();
         }
         self.take_reply();
+    }
+
+    fn finish_stopping(&mut self) {
+        let builds = self
+            .stopping_builds
+            .extract_if(.., |job| job.background.is_finished())
+            .map(|mut job| job.background.stop());
+        let runs = self
+            .stopping_runs
+            .extract_if(.., |run| run.background.is_finished())
+            .map(|mut run| run.background.stop());
+        let stopped = builds.chain(runs).collect::<Vec<_>>();
+        for error in stopped.into_iter().filter_map(Result::err) {
+            self.flash(format!("{error:#}"));
+        }
     }
 
     fn tick_build(&mut self) {
@@ -1522,7 +1534,96 @@ fn wrap_forward(index: usize, count: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TempDir;
+
     use super::*;
+
+    fn stop_and_wait(app: &mut App) {
+        app.on_key(KeyCode::Esc.into());
+        while !app.stopping_builds.is_empty() || !app.stopping_runs.is_empty() {
+            app.tick();
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn stopping_a_build_that_already_failed_says_why() {
+        let dir = TempDir::new("og-stop-build");
+        let home = Home {
+            root: dir.join("home"),
+        };
+        let mut app = App::new(Home {
+            root: home.root.clone(),
+        });
+        let extract = dir.join("missing.osm.pbf");
+        let job = BuildJob::start(
+            BuildRequest {
+                inputs: vec![BuildInput {
+                    region: regions::tree().get("monaco").expect("Monaco"),
+                    extract: extract.clone(),
+                    download: false,
+                }],
+                pack: dir.join("pack"),
+                options: BuildOptions::default(),
+            },
+            Arc::new(home),
+        );
+        while !job.background.is_finished() {
+            std::thread::yield_now();
+        }
+        app.build = BuildView::running(job);
+        app.screen = Screen::Build;
+
+        stop_and_wait(&mut app);
+
+        assert_eq!(
+            app.flash_text(),
+            Some(
+                format!(
+                    "the build failed before it stopped: input {} does not exist",
+                    extract.display()
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn stopping_a_batch_run_that_already_failed_says_why() {
+        let dir = TempDir::new("og-stop-batch");
+        let input = dir.join("in.csv");
+        std::fs::write(&input, "address\n1 Main St\n").expect("write the input");
+        let mut app = App::new(Home {
+            root: dir.join("home"),
+        });
+        let mut session = BatchSession::new(BatchFile::from_path(&input).expect("a batch file"));
+        session.used = vec![false, true];
+        session.start(&dir.join("pack"));
+        while !session
+            .run
+            .as_ref()
+            .expect("a run")
+            .background
+            .is_finished()
+        {
+            std::thread::yield_now();
+        }
+        app.batch = Some(session);
+        app.screen = Screen::BatchRun;
+
+        stop_and_wait(&mut app);
+
+        assert_eq!(
+            app.flash_text(),
+            Some(
+                format!(
+                    "the run failed before it stopped: {} has no column at place 1",
+                    input.display()
+                )
+                .as_str()
+            )
+        );
+    }
 
     #[test]
     fn highlights_the_chars_of_the_name_that_matched() {
