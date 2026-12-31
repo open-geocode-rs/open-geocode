@@ -15,6 +15,7 @@ use crate::{
     compat,
     error::{Error, Result},
     http::{
+        cors::CorsOrigins,
         jobs,
         limits::Limits,
         method, request_id,
@@ -35,6 +36,7 @@ pub struct ServeOptions {
     pub limits: Limits,
     pub hook_hosts: Vec<String>,
     pub public_url: Option<String>,
+    pub cors: CorsOrigins,
     pub shutdown_timeout: Duration,
 }
 
@@ -60,6 +62,10 @@ pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()
         options.demo.as_deref(),
         options.basemap.as_deref(),
     );
+    let app = match options.cors.layer() {
+        Some(cors) => app.layer(cors),
+        None => app,
+    };
     println!("Serving {} at http://{address}", options.pack.display());
     run(
         listener,

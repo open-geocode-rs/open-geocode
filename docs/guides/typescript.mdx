@@ -61,6 +61,8 @@ import { createClient } from "@open-geocode/client";
 const og = createClient({ baseUrl: "http://127.0.0.1:8080" });
 ```
 
+To call og from a web page on another origin, start the server with [`--cors-origin`](/docs/guides/serve/#--cors-origin).
+
 | Option | Default | What it does |
 | --- | --- | --- |
 | `baseUrl` | | Your og server's URL. |

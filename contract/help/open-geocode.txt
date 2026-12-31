@@ -592,6 +592,11 @@ Options:
           
           [env: OG_PUBLIC_URL]
 
+      --cors-origin <ORIGIN>
+          An origin whose web pages may call this server from a browser, such as `https://app.example.com`, or `*` for any. Repeat it, or comma-separate it, for more. None by default: a browser then keeps the server's answers from every page served from another origin
+          
+          [env: OG_CORS_ORIGINS]
+
       --shutdown-timeout <SECS>
           Longest, in seconds, the server takes to stop after Ctrl-C or SIGTERM; what is still open then is dropped. 0 drops it at once
           

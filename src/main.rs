@@ -32,6 +32,7 @@ use open_geocode::{
         build_planned_osm_pack, plan_osm_build,
     },
     calibration,
+    cors::CorsOrigins,
     geocode_bench::{GeocodeBenchmarkOptions, benchmark_geocode},
     ids::{self, Catalogue},
     limits::Limits,
@@ -124,6 +125,9 @@ enum Commands {
         /// plain HTTP.
         #[arg(long, env = "OG_PUBLIC_URL", value_name = "URL", value_parser = public_url)]
         public_url: Option<String>,
+
+        #[command(flatten)]
+        cors: CorsOrigins,
 
         /// Longest, in seconds, the server takes to stop after Ctrl-C or
         /// SIGTERM; what is still open then is dropped. 0 drops it at once.
@@ -853,6 +857,7 @@ async fn main() -> Result<()> {
             limits,
             hook_hosts,
             public_url,
+            cors,
             shutdown_timeout,
         } => {
             serve(ServeOptions {
@@ -864,6 +869,7 @@ async fn main() -> Result<()> {
                 limits,
                 hook_hosts,
                 public_url,
+                cors,
                 shutdown_timeout: Duration::from_secs(shutdown_timeout),
             })
             .await?;

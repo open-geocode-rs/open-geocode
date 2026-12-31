@@ -57,7 +57,7 @@ pub use self::bench::geocode as geocode_bench;
 #[doc(hidden)]
 pub use self::builder::addresses::openaddresses;
 #[doc(hidden)]
-pub use self::http::limits;
+pub use self::http::{cors, limits};
 pub(crate) use self::pack::tiger;
 #[doc(hidden)]
 pub use self::pack::{

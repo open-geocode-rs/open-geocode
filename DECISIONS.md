@@ -4032,6 +4032,24 @@ Rejected.
 - **Leave generated nulls in the spec.** It would tell a client to expect a value the API never sends.
 - **Attach 404 to every operation.** It belongs to paths that are not in the document, so it would say the wrong thing.
 
+### A page on another origin is let in only when the operator names it
+
+Where. `CorsOrigins` in `src/http/cors.rs`.
+
+A browser keeps an answer from a page on another origin unless the server allows that origin.
+og allows none until `--cors-origin` names some, or `*` for any.
+Any page a visitor opens could otherwise use a server on their own machine or network.
+A page let in may send any method and header, because og has no cookies or sessions such a request could borrow.
+`og serve` and `open-geocode serve` share the option, since `og serve` is the command the guides start with.
+A value that is not an origin, such as a bare host or a URL with a path, is refused at startup, because a browser never sends it and it would match nothing.
+A preflight's answer is kept for an hour, so an autocomplete that needs one does not send two requests for each keystroke.
+
+Rejected.
+
+- **Allow any origin by default.** Nominatim and Pelias do. Their servers take only reads, while og also takes uploads and keeps their results.
+- **List the headers a page may send.** A list held `Content-Type` and `Accept`, and refused `X-Goog-FieldMask`, which the Google-compatible API needs, and `Prefer`, which the TypeScript client sends with a job.
+- **Leave it to a proxy.** A page under development often has none, and a browser then blocks every call its address box makes to og.
+
 ### Problem Details for 404 and 405
 
 Where. `not_found` and `method_not_allowed` in `src/http/method.rs`.

@@ -28,6 +28,7 @@ use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use open_geocode::{
     alloc::CountingAlloc,
     builder::Leftover,
+    cors::CorsOrigins,
     limits::Limits,
     resources,
     runtime::{DEFAULT_SHUTDOWN_TIMEOUT_SECS, ServeOptions, serve},
@@ -141,6 +142,9 @@ enum Command {
         /// Address and port to listen on.
         #[arg(long, default_value = app::SERVE_ADDRESS)]
         bind: SocketAddr,
+
+        #[command(flatten)]
+        cors: CorsOrigins,
     },
 }
 
@@ -191,24 +195,27 @@ fn main() -> Result<()> {
                 },
             )
         }
-        Some(Command::Serve { pack, bind }) => {
+        Some(Command::Serve { pack, bind, cors }) => {
             let dir = home.packs_dir().join(&pack);
             let pack = if dir.is_dir() {
                 dir
             } else {
                 PathBuf::from(pack)
             };
-            serve_pack(pack, bind)
+            serve_pack(ServeOptions {
+                cors,
+                ..serve_options(pack, bind)
+            })
         }
         None => interactive(home),
     }
 }
 
-fn serve_pack(pack: PathBuf, bind: SocketAddr) -> Result<()> {
+fn serve_pack(options: ServeOptions) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(serve(serve_options(pack, bind)))
+        .block_on(serve(options))
         .map_err(Into::into)
 }
 
@@ -222,6 +229,7 @@ fn serve_options(pack: PathBuf, bind: SocketAddr) -> ServeOptions {
         limits: Limits::DEFAULT,
         hook_hosts: Vec::new(),
         public_url: None,
+        cors: CorsOrigins::default(),
         shutdown_timeout: Duration::from_secs(DEFAULT_SHUTDOWN_TIMEOUT_SECS),
     }
 }
@@ -364,7 +372,7 @@ fn interactive(home: Home) -> Result<()> {
     if let Some(pack) = app.serve.take() {
         let bind = app::SERVE_ADDRESS.parse().context("the serve address")?;
         drop(app);
-        return serve_pack(pack, bind);
+        return serve_pack(serve_options(pack, bind));
     }
     Ok(())
 }
