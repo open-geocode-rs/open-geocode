@@ -2303,10 +2303,13 @@ impl BatchPreparer {
                     .iter()
                     .flat_map(|context| indexed_area_names(context, &self.context_names))
                     .collect::<Vec<_>>();
-                let country = context
-                    .as_ref()
-                    .and_then(|context| context.admin_context.country_record_id())
-                    .and_then(|id| self.country_codes.get(&id))
+                let country = self
+                    .country_codes
+                    .get(&record_id)
+                    .or_else(|| {
+                        let country = context.as_ref()?.admin_context.country_record_id()?;
+                        self.country_codes.get(&country)
+                    })
                     .map(CountryCode::as_str);
                 let parcel = matches!(&record, Record::Address(address)
                     if self.parcels.contains(&address.source.dataset));
