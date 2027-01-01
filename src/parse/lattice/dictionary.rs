@@ -25,7 +25,7 @@ use super::{CountryCode, dictionary_key, is_numeral, is_unspaced, mask_numerals}
 use crate::{
     container::{Bytes, Container, Writer},
     extsort::Scratch,
-    memory::Budget,
+    memory::MemoryBudget,
     record::RowIndex,
     record::context::{AdminContextTuple, RecordContext},
     record::{AddressComponents, PlaceLayer, Record},
@@ -952,7 +952,7 @@ struct StatedRegion {
 }
 
 impl Builder {
-    pub fn new(scratch: &Arc<Scratch>, memory: &Arc<Budget>, share: usize) -> Self {
+    pub fn new(scratch: &Arc<Scratch>, memory: &Arc<MemoryBudget>, share: usize) -> Self {
         Self {
             names: HashMap::new(),
             streamed: spill::Streamed::new(scratch, memory, share),
@@ -1768,7 +1768,7 @@ mod tests {
     fn street_sections(share: usize) -> TempDir {
         let dir = TempDir::new("street-sections");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let mut builder = Builder::new(&scratch, &Budget::unlimited(), share);
+        let mut builder = Builder::new(&scratch, &MemoryBudget::unlimited(), share);
         for (street, country, records) in [
             ("calle pintor ribera", "ES", 2),
             ("pintor ribera", "PT", 2),
@@ -1985,7 +1985,7 @@ mod tests {
             ..Default::default()
         };
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let mut builder = Builder::new(&scratch, &Budget::unlimited(), 1 << 20);
+        let mut builder = Builder::new(&scratch, &MemoryBudget::unlimited(), 1 << 20);
         let chiyoda = context(&[(PlaceLayer::Locality, 9)]);
         for _ in 0..3 {
             builder

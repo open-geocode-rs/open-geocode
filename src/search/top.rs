@@ -20,7 +20,7 @@ thread_local! {
 pub(super) fn pass(documents: u64) -> bool {
     let passed = PASSED.get().saturating_add(documents);
     PASSED.set(passed);
-    passed < ROOM.get() && crate::pack::record_store::reads() < READ_LIMIT.get()
+    passed < ROOM.get() && crate::pack::records::reads() < READ_LIMIT.get()
 }
 
 pub(super) struct Top<K> {

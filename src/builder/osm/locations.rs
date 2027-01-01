@@ -18,7 +18,7 @@ use crate::{
     builder::progress::{BuildStage, Progress},
     error::{Error, Result},
     extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile, flushed},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     util::codec::{
         Delta, get_delta, get_i64, get_string, get_u64, put_delta, put_i64, put_str, put_u64,
     },
@@ -110,7 +110,7 @@ fn position(id: i64) -> Option<(usize, usize, u32)> {
 }
 
 impl NodeSet {
-    pub(crate) fn new(memory: &Arc<Budget>) -> Self {
+    pub(crate) fn new(memory: &Arc<MemoryBudget>) -> Self {
         Self {
             chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
             reservation: Mutex::new(Reservation::forced(memory, TABLE_BYTES as usize)),
@@ -225,7 +225,7 @@ impl NodeSet {
         spool.finish()
     }
 
-    pub(crate) fn load(memory: &Arc<Budget>, saved: &SpoolFile<ChunkBits>) -> Result<Self> {
+    pub(crate) fn load(memory: &Arc<MemoryBudget>, saved: &SpoolFile<ChunkBits>) -> Result<Self> {
         let set = Self::new(memory);
         for chunk in saved_chunks(saved)? {
             let (index, words) = chunk?;
@@ -296,7 +296,11 @@ impl RankedNodes {
         Ok(Self { sparse, dense })
     }
 
-    fn restore(memory: &Arc<Budget>, saved: &SpoolFile<ChunkBits>, len: usize) -> Result<Self> {
+    fn restore(
+        memory: &Arc<MemoryBudget>,
+        saved: &SpoolFile<ChunkBits>,
+        len: usize,
+    ) -> Result<Self> {
         let _decoded_chunk = Reservation::forced(memory, WORDS * size_of::<u64>());
         let mut dense = NodeSet::new(memory);
         let mut sparse = Vec::new();
@@ -639,7 +643,7 @@ impl Slots {
     pub(crate) fn new(
         capacity: u64,
         in_memory: bool,
-        memory: &Arc<Budget>,
+        memory: &Arc<MemoryBudget>,
         scratch: &Arc<Scratch>,
     ) -> Result<Self> {
         let mut reservation = Reservation::empty(memory);
@@ -859,7 +863,7 @@ impl Locations {
 
     pub(crate) fn restore(
         scratch: &Arc<Scratch>,
-        memory: &Arc<Budget>,
+        memory: &Arc<MemoryBudget>,
         state: &LocationsState,
     ) -> Result<Self> {
         let set_file = SpoolFile::restore(scratch, &state.set)?;
@@ -1069,7 +1073,7 @@ mod tests {
     use crate::test_support::TempDir;
 
     fn ranked(ids: &[i64]) -> NodeSet {
-        let set = NodeSet::new(&Budget::unlimited());
+        let set = NodeSet::new(&MemoryBudget::unlimited());
         set.mark(ids).expect("mark");
         set
     }
@@ -1117,7 +1121,7 @@ mod tests {
     fn compact_node_ranks_survive_both_checkpoint_representations() {
         let dir = TempDir::new("compact-locations");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let memory = Budget::unlimited();
+        let memory = MemoryBudget::unlimited();
         let chunk = i64::try_from(CHUNK_IDS).expect("chunk width");
         let last = i64::try_from(ID_LIMIT - 1).expect("last node ID");
         let mut ids = (0..chunk / 8).collect::<Vec<_>>();
@@ -1177,7 +1181,7 @@ mod tests {
         spool.write(&chunk).expect("first chunk");
         spool.write(&chunk).expect("duplicate chunk");
         let saved = spool.finish().expect("checkpoint");
-        let memory = Budget::unlimited();
+        let memory = MemoryBudget::unlimited();
         assert!(matches!(
             RankedNodes::restore(&memory, &saved, 1),
             Err(Error::Decode("node set chunks are out of order"))
@@ -1189,7 +1193,7 @@ mod tests {
     fn mapped_slots_read_back_what_was_written() {
         let dir = TempDir::new("locations");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let mut slots = Slots::new(3, true, &Budget::new(0), &scratch).expect("slots");
+        let mut slots = Slots::new(3, true, &MemoryBudget::new(0), &scratch).expect("slots");
         assert!(matches!(slots, Slots::Mapped(_)));
         for value in [-900_000_000, 0, 1_800_000_000] {
             slots

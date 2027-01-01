@@ -22,8 +22,8 @@ use super::{boundary::envelope_from_rect, containment::along};
 use crate::{
     builder::progress::Progress,
     error::{Error, IoPathExt, Result},
-    memory::{Budget, Reservation},
-    pack::{self, finishing::Check},
+    memory::{MemoryBudget, Reservation},
+    pack::{self, lookup_tables::CancelCheck},
     record::Layer,
     search::road,
     spatial_index,
@@ -348,7 +348,7 @@ const BLOCKS_PER_TASK: usize = 64;
 const MAX_BLOCK_ARCHIVE_BYTES: u64 = 512 << 20;
 
 pub(super) struct Gate<'a> {
-    memory: &'a Arc<Budget>,
+    memory: &'a Arc<MemoryBudget>,
 }
 
 struct Job<T> {
@@ -357,7 +357,7 @@ struct Job<T> {
 }
 
 impl<'a> Gate<'a> {
-    pub(super) fn new(memory: &'a Arc<Budget>) -> Self {
+    pub(super) fn new(memory: &'a Arc<MemoryBudget>) -> Self {
         Self { memory }
     }
 
@@ -437,7 +437,7 @@ impl CountyArchive {
 
 fn supported_counties<T: Send>(
     cache: &Path,
-    check: Check<'_>,
+    check_cancelled: CancelCheck<'_>,
     keep: impl Fn(String, shapefile::Polygon) -> Result<Option<T>> + Sync,
 ) -> Result<Vec<T>> {
     let supported: BTreeSet<_> = Gazetteer::load(cache)?
@@ -447,7 +447,7 @@ fn supported_counties<T: Send>(
         .collect();
     let ShapeFile { shapes, table } = county_shapes(cache, COUNTIES_NAME, COUNTIES_PATH)?;
     let geoid = table.column("GEOID")?;
-    shapes.map_rows(table.rows(), check, |row, shape, out| {
+    shapes.map_rows(table.rows(), check_cancelled, |row, shape, out| {
         let code = table.text(row, geoid);
         if code.len() != 5 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(bad(COUNTIES_NAME, "invalid county GEOID"));
@@ -462,9 +462,9 @@ fn supported_counties<T: Send>(
 fn counties_reached(
     spatial: &spatial_index::Reader,
     cache: &Path,
-    check: Check<'_>,
+    check_cancelled: CancelCheck<'_>,
 ) -> Result<BTreeSet<String>> {
-    let outlines = supported_counties(cache, check, |code, shape| {
+    let outlines = supported_counties(cache, check_cancelled, |code, shape| {
         let outline =
             geo::MultiPolygon::try_from(shape).map_err(|error| bad(COUNTIES_NAME, error))?;
         Ok(Some((code, outline)))
@@ -474,7 +474,7 @@ fn counties_reached(
         .with_max_len(1)
         .filter_map(|(code, outline)| {
             let reached = || {
-                check()?;
+                check_cancelled()?;
                 for polygon in &outline.0 {
                     if spatial.has_street_or_address(polygon)? {
                         return Ok(true);
@@ -514,7 +514,7 @@ struct CountedCodes {
 }
 
 impl CountedCodes {
-    fn new(memory: &Arc<Budget>) -> Self {
+    fn new(memory: &Arc<MemoryBudget>) -> Self {
         Self {
             codes: Vec::new(),
             memory: Reservation::empty(memory),
@@ -533,22 +533,26 @@ impl Census {
     pub(super) fn read(
         path: &Path,
         cache: &Path,
-        memory: &Arc<Budget>,
-        check: Check<'_>,
+        memory: &Arc<MemoryBudget>,
+        check_cancelled: CancelCheck<'_>,
     ) -> Result<Self> {
         let pack = pack::Reader::open(path)?;
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
-        let counties = counties_reached(&spatial, cache, check)?;
+        let counties = counties_reached(&spatial, cache, check_cancelled)?;
         let source = Source {
             pack: &pack,
             spatial: &spatial,
             cache,
-            check,
+            check_cancelled,
         };
         Self::of(&source, memory, &counties)
     }
 
-    fn of(source: &Source<'_>, memory: &Arc<Budget>, counties: &BTreeSet<String>) -> Result<Self> {
+    fn of(
+        source: &Source<'_>,
+        memory: &Arc<MemoryBudget>,
+        counties: &BTreeSet<String>,
+    ) -> Result<Self> {
         let cache = source.cache;
         let gate = Gate::new(memory);
         let states: BTreeSet<_> = counties.iter().map(|county| &county[..2]).collect();
@@ -713,7 +717,7 @@ struct Source<'a> {
     pack: &'a pack::Reader,
     spatial: &'a spatial_index::Reader,
     cache: &'a Path,
-    check: Check<'a>,
+    check_cancelled: CancelCheck<'a>,
 }
 
 impl Source<'_> {
@@ -724,7 +728,7 @@ impl Source<'_> {
             || {
                 let ShapeFile { shapes, table } = county_shapes(self.cache, &name, &path)?;
                 let columns = RangeColumns::of(&table)?;
-                shapes.map_rows(table.rows(), self.check, |row, shape, out| {
+                shapes.map_rows(table.rows(), self.check_cancelled, |row, shape, out| {
                     let feature = columns.read(&table, row);
                     match_ranges(self.pack, self.spatial, &shape, &feature, out)
                 })
@@ -759,8 +763,8 @@ impl Source<'_> {
     }
 
     fn state_blocks(&self, archive: &BlockArchive) -> Result<Codes> {
-        (self.check)()?;
-        self.address_codes(archive.areas(self.cache, self.check)?)
+        (self.check_cancelled)()?;
+        self.address_codes(archive.areas(self.cache, self.check_cancelled)?)
     }
 
     fn address_codes(&self, areas: Vec<CensusArea>) -> Result<Codes> {
@@ -777,7 +781,7 @@ impl Source<'_> {
             .blocks
             .par_chunks(BLOCKS_PER_TASK)
             .map(|blocks| {
-                (self.check)()?;
+                (self.check_cancelled)()?;
                 let mut codes = Vec::new();
                 for block in blocks {
                     reached.visit_addresses(*block, |id, point| {
@@ -1101,7 +1105,7 @@ impl BlockArchive {
         archive_memory(cache, &self.name)
     }
 
-    fn areas(&self, cache: &Path, check: Check<'_>) -> Result<Vec<CensusArea>> {
+    fn areas(&self, cache: &Path, check_cancelled: CancelCheck<'_>) -> Result<Vec<CensusArea>> {
         let Self { name, field, .. } = self;
         let ShapeFile { shapes, table } = cached_archive(
             cache,
@@ -1111,7 +1115,7 @@ impl BlockArchive {
             |bytes| ShapeFile::open(bytes, name, 2 << 30, 512 << 20),
         )?;
         let geoid = table.column(field)?;
-        shapes.map_rows(table.rows(), check, |row, shape, out| {
+        shapes.map_rows(table.rows(), check_cancelled, |row, shape, out| {
             let code = table.text(row, geoid);
             if code.len() != 15 {
                 return Err(bad(name, format_args!("block has no {field}")));
@@ -1207,7 +1211,7 @@ mod tests {
             .num_threads(4)
             .build()
             .expect("workers");
-        let memory = Budget::new(100);
+        let memory = MemoryBudget::new(100);
         let _held = Reservation::forced(&memory, 20);
         let retained = memory.used();
         let gate = Gate::new(&memory);
@@ -1249,7 +1253,7 @@ mod tests {
             .num_threads(1)
             .build()
             .expect("worker");
-        let memory = Budget::new(100);
+        let memory = MemoryBudget::new(100);
         let mut output = Vec::new();
         pool.install(|| {
             Gate::new(&memory)
@@ -1284,7 +1288,7 @@ mod tests {
             .num_threads(2)
             .build()
             .expect("workers");
-        let memory = Budget::new(100);
+        let memory = MemoryBudget::new(100);
         let gate = Gate::new(&memory);
         let jobs = ["invalid Delaware archive", "invalid Texas archive"];
         let result = pool.install(|| {
@@ -1461,7 +1465,7 @@ mod tests {
         )
         .expect("damaged archive");
         assert_eq!(archive.memory(&dir), RUNS_ALONE);
-        let memory = Budget::new(1 << 40);
+        let memory = MemoryBudget::new(1 << 40);
         assert!(!Reservation::empty(&memory).try_grow(RUNS_ALONE));
     }
 
@@ -1501,7 +1505,7 @@ mod tests {
     }
 
     fn read_census(sealed: &mut pack::SealedPack, cache: &Path, counties: &[&str]) -> Census {
-        let memory = Budget::new(256 << 20);
+        let memory = MemoryBudget::new(256 << 20);
         let pack = pack::Reader::open(sealed.path()).expect("sealed Pack");
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())
             .expect("spatial index");
@@ -1509,7 +1513,7 @@ mod tests {
             pack: &pack,
             spatial: &spatial,
             cache,
-            check: &|| Ok(()),
+            check_cancelled: &|| Ok(()),
         };
         let counties = counties.iter().map(|county| (*county).to_string());
         let census = Census::of(&source, &memory, &counties.collect()).expect("Census sections");

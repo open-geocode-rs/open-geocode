@@ -590,10 +590,7 @@ fn tiger_street_written(query: &str, number: u32, street: &str) -> bool {
 mod tests {
     use super::*;
     use crate::feature_properties::PartMatch;
-    use crate::search::{
-        AddressGeocodeOptions, TextAutocompleteOptions, TextSearchOptions, suggest_text,
-        test_corpus::*,
-    };
+    use crate::search::{AddressGeocodeOptions, TextSearchOptions, suggest_text, test_corpus::*};
 
     #[test]
     fn stated_numbers_rank_before_range_estimates_before_streets() {
@@ -672,7 +669,7 @@ mod tests {
     fn autocomplete_recovers_a_house_number_on_its_stated_street_and_locality() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
-        let options = TextAutocompleteOptions::new("189 Haynes St SW Atlanta", 5);
+        let options = TextSearchOptions::new("189 Haynes St SW Atlanta", 5);
         let estimate_id = "derived:estimate:189:osm:node:13011:osm:node:13012";
         for hit in [
             searcher
@@ -692,7 +689,7 @@ mod tests {
             suggest_text(
                 &searcher,
                 &places,
-                &TextAutocompleteOptions {
+                &TextSearchOptions {
                     query: query.to_string(),
                     ..options.clone()
                 },
@@ -719,11 +716,11 @@ mod tests {
         }
 
         for excluded in [
-            TextAutocompleteOptions {
+            TextSearchOptions {
                 countries: vec!["CA".to_string()],
                 ..options.clone()
             },
-            TextAutocompleteOptions {
+            TextSearchOptions {
                 layer: Some("street".to_string()),
                 ..options
             },
@@ -745,9 +742,9 @@ mod tests {
             suggest_text(
                 &addresses,
                 &places,
-                &TextAutocompleteOptions {
+                &TextSearchOptions {
                     layer: layer.map(|layer| layer.as_str().to_string()),
-                    ..TextAutocompleteOptions::new(query, 5)
+                    ..TextSearchOptions::new(query, 5)
                 },
             )
             .expect("suggestions")
@@ -914,7 +911,7 @@ mod tests {
                 let hits = suggest_text(
                     &searcher,
                     &searcher.places(),
-                    &TextAutocompleteOptions::new(q, limit),
+                    &TextSearchOptions::new(q, limit),
                 )
                 .expect("complete");
                 assert_eq!(
@@ -935,10 +932,10 @@ mod tests {
             suggest_text(
                 &searcher,
                 &places,
-                &TextAutocompleteOptions {
+                &TextSearchOptions {
                     layer: layer.map(|layer| layer.as_str().to_string()),
                     focus,
-                    ..TextAutocompleteOptions::new(query, 5)
+                    ..TextSearchOptions::new(query, 5)
                 },
             )
             .expect("suggestions")

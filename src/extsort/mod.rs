@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::util::codec::Delta;
 use crate::{
     error::{Error, IoPathExt, Result},
-    memory::{Budget, Reservation, Spillable},
+    memory::{MemoryBudget, Reservation, Spillable},
     util::codec::{get_delta, get_u64, put_delta, put_u64},
 };
 pub use block::RunState;
@@ -103,7 +103,7 @@ impl SorterState {
 #[derive(Debug)]
 pub struct ExternalSorter<T> {
     scratch: Arc<Scratch>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     owner: Arc<Owner>,
     share_bytes: usize,
     merge_bytes: usize,
@@ -119,7 +119,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
     pub fn new(
         scratch: &Arc<Scratch>,
         label: &'static str,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         share_bytes: usize,
     ) -> Self {
         Self::owned(scratch, scratch.owner(label), budget, share_bytes)
@@ -128,7 +128,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
     fn owned(
         scratch: &Arc<Scratch>,
         owner: Arc<Owner>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         share_bytes: usize,
     ) -> Self {
         let share_bytes = share_bytes.max(1);
@@ -224,7 +224,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
 
     pub fn restore(
         scratch: &Arc<Scratch>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         share_bytes: usize,
         state: &SorterState,
     ) -> Result<Self> {
@@ -463,7 +463,7 @@ pub(crate) enum PreparedSort<T> {
 pub(crate) struct PreparedRuns {
     scratch: Arc<Scratch>,
     owner: Arc<Owner>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     read_bytes: usize,
     max_bytes: usize,
     runs: Vec<Run>,
@@ -542,7 +542,7 @@ impl<T: Spill + Ord> AdmittedSort<T> {
 fn finish_runs<T: Spill + Ord>(
     scratch: &Arc<Scratch>,
     owner: &Arc<Owner>,
-    budget: &Arc<Budget>,
+    budget: &Arc<MemoryBudget>,
     runs: Vec<Run>,
     share: usize,
     read_limit: Option<usize>,
@@ -579,7 +579,7 @@ impl<T> std::fmt::Debug for Batch<T> {
 struct RunSpill {
     scratch: Arc<Scratch>,
     owner: Arc<Owner>,
-    budget: Arc<Budget>,
+    budget: Arc<MemoryBudget>,
     share_bytes: usize,
     runs_written: Arc<AtomicU64>,
 }
@@ -909,7 +909,7 @@ pub struct IndexedSpoolFile<T> {
 #[derive(Debug)]
 enum IndexedAccess {
     Mapped(memmap2::Mmap),
-    Positioned(Arc<Budget>),
+    Positioned(Arc<MemoryBudget>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -974,7 +974,7 @@ impl<T> IndexedSpoolFile<T> {
         Self::map(file, offsets, Some(saved))
     }
 
-    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
+    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<MemoryBudget>) {
         self.access = IndexedAccess::Positioned(Arc::clone(memory));
     }
 
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn an_owner_compression_floor_applies_to_spills_and_merges() {
         let (_dir, scratch) = scratch("compression-floor");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let houses = scratch.owner("houses");
         houses.compress_at_least(3);
         let streets = scratch.owner("streets");
@@ -1276,7 +1276,8 @@ mod tests {
     #[test]
     fn in_memory_sort_writes_no_runs() {
         let (_dir, scratch) = scratch("memory");
-        let mut sorter = ExternalSorter::new(&scratch, "pairs", &Budget::unlimited(), usize::MAX);
+        let mut sorter =
+            ExternalSorter::new(&scratch, "pairs", &MemoryBudget::unlimited(), usize::MAX);
         let input = pseudo_random(10_000);
         for item in &input {
             sorter.push(*item).expect("push");
@@ -1297,7 +1298,7 @@ mod tests {
         let mut sorter = ExternalSorter::new(
             &scratch,
             "pairs",
-            &Budget::unlimited(),
+            &MemoryBudget::unlimited(),
             share_of_a_few_hundred_items,
         );
         let input = pseudo_random(8_000);
@@ -1322,7 +1323,7 @@ mod tests {
     #[test]
     fn many_runs_merge_in_one_pass_when_their_buffers_fit() {
         let (_dir, scratch) = scratch("one-pass");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let owner = scratch.owner("pairs");
         let input = pseudo_random(50_000);
         let runs = input
@@ -1355,7 +1356,7 @@ mod tests {
     #[test]
     fn a_merge_waits_while_another_part_holds_the_shared_budget() {
         let (_dir, scratch) = scratch("merge-admission");
-        let budget = Budget::new(1 << 20);
+        let budget = MemoryBudget::new(1 << 20);
         let prepare = || {
             let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16)
                 .merge_within(budget.limit());
@@ -1384,7 +1385,7 @@ mod tests {
     #[test]
     fn an_exclusive_merge_uses_worker_reserve_without_rewriting_runs() {
         let (_dir, scratch) = scratch("exclusive-merge");
-        let budget = Budget::new(1 << 20);
+        let budget = MemoryBudget::new(1 << 20);
         let mut sorter =
             ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16).merge_within(budget.limit());
         for pair in [(3_u64, 7_u64), (1, 8), (2, 5)] {
@@ -1408,7 +1409,7 @@ mod tests {
     #[test]
     fn a_capped_fan_in_merges_the_smallest_runs_first() {
         let (_dir, scratch) = scratch("capped");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let owner = scratch.owner("pairs");
         let input = pseudo_random(30_000);
         let runs = input
@@ -1447,7 +1448,7 @@ mod tests {
     #[test]
     fn a_run_is_removed_as_soon_as_it_is_exhausted() {
         let (_dir, scratch) = scratch("exhausted");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let owner = scratch.owner("pairs");
         let low = (0..100u64).map(|key| (key, 0)).collect::<Vec<_>>();
         let high = (1_000..60_000u64).map(|key| (key, 0)).collect::<Vec<_>>();
@@ -1470,7 +1471,7 @@ mod tests {
     fn sorters_sharing_a_budget_stay_within_it() {
         let (_dir, scratch) = scratch("shared");
         let item = std::mem::size_of::<(u64, u64)>();
-        let budget = Budget::new(64 * 1024 * item);
+        let budget = MemoryBudget::new(64 * 1024 * item);
         let mut first = ExternalSorter::new(&scratch, "first", &budget, 48 * 1024 * item);
         let mut second = ExternalSorter::new(&scratch, "second", &budget, 48 * 1024 * item);
         let input = pseudo_random(400_000);
@@ -1500,7 +1501,7 @@ mod tests {
         items: &[T],
     ) -> u64 {
         let (_dir, scratch) = scratch(name);
-        let budget = Budget::new(64 << 20);
+        let budget = MemoryBudget::new(64 << 20);
         let _node_store = Reservation::forced(&budget, 64 << 20);
         let mut sorter = ExternalSorter::new(&scratch, "items", &budget, usize::MAX);
         for item in items {
@@ -1533,7 +1534,7 @@ mod tests {
     #[test]
     fn a_finished_spilled_sorter_holds_only_read_buffers() {
         let (_dir, scratch) = scratch("finished");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 10_000);
         for item in pseudo_random(20_000) {
             sorter.push(item).expect("push");
@@ -1609,7 +1610,7 @@ mod tests {
         spool.write(&(15_u64, 4_u64)).expect("first item");
         spool.write(&(10_u64, 3_u64)).expect("second item");
         let mut file = spool.finish().expect("finish");
-        file.use_positioned_reads(&Budget::unlimited());
+        file.use_positioned_reads(&MemoryBudget::unlimited());
         file.offsets[1] -= 1;
         assert!(matches!(
             file.get(0),
@@ -1641,7 +1642,7 @@ mod tests {
             spool.write(&Padding(len)).expect("write item");
         }
         let mut file = spool.finish().expect("finish");
-        let budget = Budget::new(1);
+        let budget = MemoryBudget::new(1);
         let held = Reservation::forced(&budget, 1);
         file.use_positioned_reads(&budget);
         let mut reader = file.reader();
@@ -1811,7 +1812,7 @@ mod tests {
         RunSpill {
             scratch: Arc::clone(scratch),
             owner: scratch.owner(label),
-            budget: Budget::unlimited(),
+            budget: MemoryBudget::unlimited(),
             share_bytes: 64 << 20,
             runs_written: Arc::new(AtomicU64::new(0)),
         }
@@ -1820,7 +1821,7 @@ mod tests {
     fn batch(items: Vec<Line>) -> Batch<Line> {
         Batch {
             items,
-            reservation: Reservation::empty(&Budget::unlimited()),
+            reservation: Reservation::empty(&MemoryBudget::unlimited()),
         }
     }
 
@@ -1868,7 +1869,7 @@ mod tests {
         assert_eq!(traffic.merges, 1);
         let mut expected = older.concat();
         expected.extend(newer);
-        let merged = Merge::<Line>::open(&scratch, runs, &Budget::unlimited())
+        let merged = Merge::<Line>::open(&scratch, runs, &MemoryBudget::unlimited())
             .expect("merge")
             .collect::<Result<Vec<_>>>()
             .expect("items");
@@ -1880,7 +1881,8 @@ mod tests {
         let (_dir, scratch) = scratch("full");
         scratch.set_stage("scan OSM objects");
         scratch.set_budget(Some(16 << 10));
-        let mut sorter = ExternalSorter::new(&scratch, "lines", &Budget::unlimited(), 1 << 20);
+        let mut sorter =
+            ExternalSorter::new(&scratch, "lines", &MemoryBudget::unlimited(), 1 << 20);
         let failed = lines(0, 20_000)
             .into_iter()
             .try_for_each(|line| sorter.push(line))
@@ -1899,7 +1901,7 @@ mod tests {
     fn a_checkpointed_sorter_survives_a_failure_and_is_restored() {
         let (_dir, scratch) = scratch("checkpoint");
         let path = scratch.path().to_path_buf();
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let input = pseudo_random(5_000);
         let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 1 << 20);
         for item in &input[..3_000] {
@@ -1947,7 +1949,7 @@ mod tests {
     fn retired_files_give_way_when_the_ledger_runs_short() {
         let (_dir, scratch) = scratch("reclaim");
         scratch.set_stage("write records");
-        let budget = Budget::unlimited();
+        let budget = MemoryBudget::unlimited();
         let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 1 << 20);
         for item in pseudo_random(20_000) {
             sorter.push(item).expect("push");

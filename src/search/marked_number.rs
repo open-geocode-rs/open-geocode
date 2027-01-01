@@ -531,7 +531,7 @@ pub(super) struct MarkedRequest<'m, 'q> {
 impl TextSearcher {
     pub(super) fn with_marked_completions(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         mut hits: Vec<TextSearchHit>,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {

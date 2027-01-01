@@ -24,14 +24,14 @@ pub struct PackReverseGeocoder {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct GeocodeOptions {
+pub struct ReverseOptions {
     pub lon: f64,
     pub lat: f64,
     pub layer: Option<Layer>,
     pub radius_m: f64,
 }
 
-impl GeocodeOptions {
+impl ReverseOptions {
     pub const fn at(lon: f64, lat: f64) -> Self {
         Self {
             lon,
@@ -43,15 +43,15 @@ impl GeocodeOptions {
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub struct GeocodeResponse {
+pub struct ReverseResponse {
     pub lon: f64,
     pub lat: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<GeocodeResult>,
+    pub result: Option<ReverseHit>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub struct GeocodeResult {
+pub struct ReverseHit {
     pub match_kind: MatchKind,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,8 +166,8 @@ struct AtomContext {
     hits: [runtime::Hit; PlaceLayer::ALL.len()],
 }
 
-impl GeocodeResponse {
-    fn listed(lon: f64, lat: f64, mut result: GeocodeResult) -> Self {
+impl ReverseResponse {
+    fn listed(lon: f64, lat: f64, mut result: ReverseHit) -> Self {
         result.evidence.context_record_ids.clear();
         Self {
             lon,
@@ -212,7 +212,7 @@ impl PackReverseGeocoder {
 
     fn atom_context(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         accuracy_m: Option<f64>,
     ) -> Result<AtomContext> {
         let runtime::AtPoint { mut covering, hits } =
@@ -237,15 +237,15 @@ impl PackReverseGeocoder {
         })
     }
 
-    pub fn reverse(&self, options: GeocodeOptions) -> Result<GeocodeResponse> {
+    pub fn reverse(&self, options: ReverseOptions) -> Result<ReverseResponse> {
         self.reverse_with_accuracy(options, None)
     }
 
     pub(crate) fn reverse_with_accuracy(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         accuracy_m: Option<f64>,
-    ) -> Result<GeocodeResponse> {
+    ) -> Result<ReverseResponse> {
         let mut located = self.atom_context(options, accuracy_m)?;
 
         if let Some(layer) = options.layer {
@@ -253,7 +253,7 @@ impl PackReverseGeocoder {
             if let Some(result) = &mut result {
                 result.evidence.context_record_ids.clear();
             }
-            return Ok(GeocodeResponse {
+            return Ok(ReverseResponse {
                 lon: options.lon,
                 lat: options.lat,
                 result,
@@ -274,7 +274,7 @@ impl PackReverseGeocoder {
             result = self.context_only(options, &mut located)?;
         }
 
-        Ok(GeocodeResponse {
+        Ok(ReverseResponse {
             lon: options.lon,
             lat: options.lat,
             result,
@@ -283,20 +283,20 @@ impl PackReverseGeocoder {
 
     pub fn reverse_nearest(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         layer: Layer,
         limit: usize,
-    ) -> Result<Vec<GeocodeResponse>> {
+    ) -> Result<Vec<ReverseResponse>> {
         self.reverse_nearest_with_accuracy(options, layer, limit, None)
     }
 
     pub(crate) fn reverse_nearest_with_accuracy(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         layer: Layer,
         limit: usize,
         accuracy_m: Option<f64>,
-    ) -> Result<Vec<GeocodeResponse>> {
+    ) -> Result<Vec<ReverseResponse>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -339,14 +339,14 @@ impl PackReverseGeocoder {
             | Layer::Place
             | Layer::Postcode
             | Layer::Region => {
-                let options = GeocodeOptions {
+                let options = ReverseOptions {
                     layer: Some(layer),
                     ..options
                 };
                 return Ok(self
                     .reverse_with_accuracy(options, accuracy_m)?
                     .result
-                    .map(|result| GeocodeResponse::listed(lon, lat, result))
+                    .map(|result| ReverseResponse::listed(lon, lat, result))
                     .into_iter()
                     .collect());
             }
@@ -354,17 +354,17 @@ impl PackReverseGeocoder {
         Ok(found
             .into_iter()
             .flatten()
-            .map(|result| GeocodeResponse::listed(lon, lat, result))
+            .map(|result| ReverseResponse::listed(lon, lat, result))
             .collect())
     }
 
     pub(crate) fn reverse_addresses_where(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         accuracy_m: Option<f64>,
         limit: usize,
         accept: impl FnMut(RowIndex) -> Result<bool>,
-    ) -> Result<Vec<GeocodeResponse>> {
+    ) -> Result<Vec<ReverseResponse>> {
         let (lon, lat) = (options.lon, options.lat);
         let seeded = self.atom_context(options, accuracy_m)?;
         self.spatial
@@ -374,16 +374,16 @@ impl PackReverseGeocoder {
                 self.address_at(options, point, &mut seeded.clone())
                     .transpose()
             })
-            .map(|found| found.map(|result| GeocodeResponse::listed(lon, lat, result)))
+            .map(|found| found.map(|result| ReverseResponse::listed(lon, lat, result)))
             .collect()
     }
 
     fn of_layer(
         &self,
         layer: Layer,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         match layer {
             Layer::Address => self.explicit_address(options, located),
             Layer::Interpolation => self.estimated_address(options, located),
@@ -401,9 +401,9 @@ impl PackReverseGeocoder {
 
     fn explicit_address(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let candidates = self.spatial.house_candidates(
             options.lon,
             options.lat,
@@ -502,10 +502,10 @@ impl PackReverseGeocoder {
 
     fn address_at(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         candidate: &spatial_index::PointCandidate,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Address(AddressRecord { address, .. }) = &record else {
             return Ok(None);
@@ -519,7 +519,7 @@ impl PackReverseGeocoder {
         );
         self.fill_postcode(options, located)?;
 
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::ExplicitAddress,
             label: labels::address_label(address),
             primary_record_id: Some(candidate.record_id),
@@ -545,9 +545,9 @@ impl PackReverseGeocoder {
 
     fn estimated_address(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         for candidate in self.spatial.segment_candidates(
             options.lon,
             options.lat,
@@ -565,9 +565,9 @@ impl PackReverseGeocoder {
 
     fn tiger_estimate(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         if self.pack.tiger_ranges.is_empty() {
             return Ok(None);
         }
@@ -628,7 +628,7 @@ impl PackReverseGeocoder {
                 .postcode(range.side_key(range.side))?,
         };
         self.fill_postcode(options, located)?;
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::EstimatedAddress,
             label: compose_label(&format!("{number} {}", street.name), &located.context),
             primary_record_id: Some(candidate.record_id),
@@ -654,10 +654,10 @@ impl PackReverseGeocoder {
 
     fn estimated_at(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         candidate: &spatial_index::SegmentCandidate,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let Some(interpolation) = self.pack.interpolation(candidate.record_id)? else {
             return Ok(None);
         };
@@ -673,7 +673,7 @@ impl PackReverseGeocoder {
         let primary = labels::estimated_address_name(number, &interpolation.address)
             .unwrap_or_else(|| format!("{} {}", number, interpolation.name()));
 
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::EstimatedAddress,
             label: compose_label(&primary, &located.context),
             primary_record_id: Some(candidate.record_id),
@@ -699,9 +699,9 @@ impl PackReverseGeocoder {
 
     fn nearest_street(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let Some(candidate) = self
             .spatial
             .segment_candidates(options.lon, options.lat, Layer::Street, options.radius_m, 1)?
@@ -715,10 +715,10 @@ impl PackReverseGeocoder {
 
     fn street_at(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         candidate: &spatial_index::SegmentCandidate,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let Some(street) = self.pack.street(candidate.record_id)? else {
             return Ok(None);
         };
@@ -727,7 +727,7 @@ impl PackReverseGeocoder {
         self.complete_from_record(candidate.record_id, located)?;
         self.fill_postcode(options, located)?;
 
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::NearestStreet,
             label: compose_label(&street.name, &located.context),
             primary_record_id: Some(candidate.record_id),
@@ -753,9 +753,9 @@ impl PackReverseGeocoder {
 
     fn nearest_poi(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let Some(candidate) = self.named_pois(options, 1)?.into_iter().next() else {
             return Ok(None);
         };
@@ -764,11 +764,11 @@ impl PackReverseGeocoder {
 
     fn named_pois(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         limit: usize,
     ) -> Result<Vec<spatial_index::PointCandidate>> {
         let records = self.pack.records();
-        let GeocodeOptions {
+        let ReverseOptions {
             lon, lat, radius_m, ..
         } = options;
         let near = self.spatial.poi_candidates_where(
@@ -784,10 +784,10 @@ impl PackReverseGeocoder {
 
     fn poi_at(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         candidate: &spatial_index::PointCandidate,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Poi(poi) = &record else {
             return Ok(None);
@@ -803,7 +803,7 @@ impl PackReverseGeocoder {
         }
         self.fill_postcode(options, located)?;
 
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::Poi,
             label: compose_label(&poi.name, &located.context),
             primary_record_id: Some(candidate.record_id),
@@ -829,9 +829,9 @@ impl PackReverseGeocoder {
     fn area(
         &self,
         layer: Layer,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         self.fill_postcode(options, located)?;
         let row = if layer == Layer::Postcode {
             located.postcode_row
@@ -844,7 +844,7 @@ impl PackReverseGeocoder {
         if let Some(record_id) = row
             && let Some(record) = self.pack.context_record(record_id)?
         {
-            return Ok(Some(GeocodeResult {
+            return Ok(Some(ReverseHit {
                 match_kind: MatchKind::ContextOnly,
                 label: compose_label(&record.name, &located.context),
                 primary_record_id: Some(record_id),
@@ -867,9 +867,9 @@ impl PackReverseGeocoder {
 
     fn context_only(
         &self,
-        options: GeocodeOptions,
+        options: ReverseOptions,
         located: &mut AtomContext,
-    ) -> Result<Option<GeocodeResult>> {
+    ) -> Result<Option<ReverseHit>> {
         self.fill_postcode(options, located)?;
         let mut primary: Option<(usize, RowIndex, ContextRecord)> = None;
         for &record_id in &located.ids {
@@ -897,7 +897,7 @@ impl PackReverseGeocoder {
         };
         let label = context_only_label(&located.context).unwrap_or_else(|| record.label.clone());
 
-        Ok(Some(GeocodeResult {
+        Ok(Some(ReverseHit {
             match_kind: MatchKind::ContextOnly,
             label,
             primary_record_id: Some(primary_record_id),
@@ -916,7 +916,7 @@ impl PackReverseGeocoder {
         }))
     }
 
-    fn fill_postcode(&self, options: GeocodeOptions, located: &mut AtomContext) -> Result<()> {
+    fn fill_postcode(&self, options: ReverseOptions, located: &mut AtomContext) -> Result<()> {
         if located.context.postcode.is_some() {
             return Ok(());
         }
@@ -1246,7 +1246,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_prefers_explicit_address() {
         let response = geocoder()
-            .reverse(GeocodeOptions::at(EXPLICIT, 43.0))
+            .reverse(ReverseOptions::at(EXPLICIT, 43.0))
             .expect("reverse");
         let result = response.result.expect("result");
 
@@ -1257,7 +1257,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_uses_a_zip_corroborated_by_a_separate_zip_plus_four() {
         let result = geocoder()
-            .reverse(GeocodeOptions::at(-77.0, 38.9))
+            .reverse(ReverseOptions::at(-77.0, 38.9))
             .expect("reverse")
             .result
             .expect("result");
@@ -1268,7 +1268,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_estimates_address_from_interpolation() {
         let response = geocoder()
-            .reverse(GeocodeOptions::at(INTERPOLATION - 0.00001, 43.0005))
+            .reverse(ReverseOptions::at(INTERPOLATION - 0.00001, 43.0005))
             .expect("reverse");
         let result = response.result.expect("result");
 
@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_falls_back_to_street() {
         let response = geocoder()
-            .reverse(GeocodeOptions::at(STREET - 0.00001, 43.0005))
+            .reverse(ReverseOptions::at(STREET - 0.00001, 43.0005))
             .expect("reverse");
         let result = response.result.expect("result");
 
@@ -1295,7 +1295,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_prefers_materialized_boundary_context_over_source_locality() {
         let response = geocoder()
-            .reverse(GeocodeOptions::at(BOUNDARY, 43.0))
+            .reverse(ReverseOptions::at(BOUNDARY, 43.0))
             .expect("reverse");
         let result = response.result.expect("result");
 
@@ -1309,7 +1309,7 @@ pub(crate) mod tests {
     #[test]
     fn reverse_answers_with_the_address_beside_a_poi_not_the_poi() {
         let result = geocoder()
-            .reverse(GeocodeOptions::at(POI, 43.0))
+            .reverse(ReverseOptions::at(POI, 43.0))
             .expect("reverse")
             .result
             .expect("result");
@@ -1325,9 +1325,9 @@ pub(crate) mod tests {
         let geocoder = geocoder();
         let at = |layer| {
             geocoder
-                .reverse(GeocodeOptions {
+                .reverse(ReverseOptions {
                     layer: Some(layer),
-                    ..GeocodeOptions::at(LAYER, 43.0)
+                    ..ReverseOptions::at(LAYER, 43.0)
                 })
                 .expect("reverse")
                 .result
@@ -1617,10 +1617,10 @@ pub(crate) mod atom_tests {
     fn point_response(lon: f64, lat: f64, accuracy: Option<f64>) -> serde_json::Value {
         let reader = &BORDER.1;
         let response = reader
-            .reverse_with_accuracy(GeocodeOptions::at(lon, lat), accuracy)
+            .reverse_with_accuracy(ReverseOptions::at(lon, lat), accuracy)
             .expect("reverse with areas from the query point");
         serde_json::to_value(
-            crate::response::reverse_collection(&reader.pack, &response).expect("render answer"),
+            crate::api::reverse_collection(&reader.pack, &response).expect("render answer"),
         )
         .expect("serialize answer")
     }
@@ -1663,9 +1663,9 @@ pub(crate) mod atom_tests {
     #[test]
     fn a_context_only_result_uses_the_more_specific_atom_tier_as_its_primary() {
         let reader = &BORDER.1;
-        let options = GeocodeOptions::at(1.016, 1.016);
+        let options = ReverseOptions::at(1.016, 1.016);
         let response = reader.reverse(options).expect("reverse the nested areas");
-        let collection = crate::response::reverse_collection(&reader.pack, &response)
+        let collection = crate::api::reverse_collection(&reader.pack, &response)
             .expect("render the nested areas");
         let feature = &collection.features[0];
         assert_eq!(feature.properties.common.id, "osm:way:120");
@@ -1677,7 +1677,7 @@ pub(crate) mod atom_tests {
         assert_eq!(feature.geometry.coordinates, [1.018, 1.018]);
 
         let explicit = reader
-            .reverse(GeocodeOptions {
+            .reverse(ReverseOptions {
                 layer: Some(Layer::Locality),
                 ..options
             })
@@ -1692,10 +1692,10 @@ pub(crate) mod atom_tests {
     fn a_dual_role_boundary_supplies_both_reverse_tiers() {
         let reader = &BORDER.1;
         let response = reader
-            .reverse(GeocodeOptions::at(2.016, 2.016))
+            .reverse(ReverseOptions::at(2.016, 2.016))
             .expect("reverse the dual-role area");
         let collection =
-            crate::response::reverse_collection(&reader.pack, &response).expect("render reverse");
+            crate::api::reverse_collection(&reader.pack, &response).expect("render reverse");
         let context = &collection.features[0].properties.common.context;
         assert_eq!(context.region.as_ref().expect("region").id, "osm:way:210");
         assert_eq!(

@@ -11,7 +11,7 @@ use crate::{
     error::{BuildCancelled, Error, IoPathExt, Result},
     extsort::{ExternalSorter, Scratch, Spill},
     ids,
-    memory::Budget,
+    memory::MemoryBudget,
     pack::{
         self, BuildStats, InGeneration, Manifest, Merging, NewSection, SealedPack, Writer, places,
     },
@@ -23,20 +23,20 @@ use crate::{
 
 const BLOCKS_PER_TASK: u64 = 64;
 
-pub(crate) type Check<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+pub(crate) type CancelCheck<'a> = &'a (dyn Fn() -> Result<()> + Sync);
 
 pub(crate) type Step<'s> = Box<dyn FnOnce() -> Result<()> + Send + 's>;
 
-pub(crate) struct Work<'a> {
+pub(crate) struct SectionBuild<'a> {
     pub(crate) scratch: &'a Arc<Scratch>,
-    pub(crate) memory: &'a Arc<Budget>,
+    pub(crate) memory: &'a Arc<MemoryBudget>,
     pub(crate) sorter_bytes: usize,
-    pub(crate) check: Check<'a>,
+    pub(crate) check_cancelled: CancelCheck<'a>,
 }
 
-impl Work<'_> {
-    pub(crate) fn check(&self) -> Result<()> {
-        (self.check)()
+impl SectionBuild<'_> {
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
+        (self.check_cancelled)()
     }
 
     pub(crate) fn sorter<T: Spill + Ord + Send + Sync + 'static>(
@@ -56,7 +56,7 @@ impl Work<'_> {
         map_in_order(
             (0..blocks).step_by(BLOCKS_PER_TASK as usize),
             |first| {
-                self.check()?;
+                self.check_cancelled()?;
                 let mut found = Vec::new();
                 for block in first..(first + BLOCKS_PER_TASK).min(blocks) {
                     read(block, &mut found)?;
@@ -72,7 +72,7 @@ impl Work<'_> {
 pub(crate) struct Halt(AtomicBool);
 
 impl Halt {
-    pub(crate) fn check(&self) -> Result<()> {
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
         if self.0.load(Ordering::Relaxed) {
             return Err(BuildCancelled.into());
         }
@@ -118,28 +118,32 @@ impl Halt {
     }
 }
 
-pub(crate) struct Lookups {
+pub(crate) struct LookupTables {
     sections: Vec<NewSection>,
     text: Option<(u64, MergedFiles)>,
     places: places::Builder,
     files: PathBuf,
 }
 
-impl Lookups {
-    pub(crate) fn read(pack: &Path, text: Option<Merging>, work: &Work<'_>) -> Result<Self> {
+impl LookupTables {
+    pub(crate) fn build(
+        pack: &Path,
+        text: Option<Merging>,
+        section_build: &SectionBuild<'_>,
+    ) -> Result<Self> {
         let files = pack.with_file_name("structured.tmp");
         if files.exists() {
             std::fs::remove_dir_all(&files).at("failed to remove", &files)?;
         }
         let pack = &Arc::new(pack::Reader::open(pack)?);
         let halt = Halt::default();
-        let check = || {
-            work.check()?;
-            halt.check()
+        let check_cancelled = || {
+            section_build.check_cancelled()?;
+            halt.check_cancelled()
         };
-        let work = &Work {
-            check: &check,
-            ..*work
+        let section_build = &SectionBuild {
+            check_cancelled: &check_cancelled,
+            ..*section_build
         };
         let mut sections = Vec::new();
         let mut merged = None;
@@ -156,24 +160,24 @@ impl Lookups {
                     }
                     None => open_text_index(pack.container())?,
                 };
-                sections.extend(structured::sections(pack, &index, &files, work)?);
+                sections.extend(structured::sections(pack, &index, &files, section_build)?);
                 Ok(())
             },
             vec![
                 Box::new(|| {
-                    ids = Some(ids::section(pack, work)?);
+                    ids = Some(ids::section(pack, section_build)?);
                     Ok(())
                 }),
                 Box::new(|| {
-                    prefixes = Some(prefix_lists::section(pack, work)?);
+                    prefixes = Some(prefix_lists::section(pack, section_build)?);
                     Ok(())
                 }),
                 Box::new(|| {
-                    famed = Some(famed::section(pack, work)?);
+                    famed = Some(famed::section(pack, section_build)?);
                     Ok(())
                 }),
                 Box::new(|| {
-                    table = places::build_while(pack, work.check)?;
+                    table = places::build_while(pack, section_build.check_cancelled)?;
                     Ok(())
                 }),
             ],
@@ -214,17 +218,17 @@ impl InGeneration<Writer> {
         let memory = Arc::clone(&self.memory);
         let sorter_bytes = self.sorter_bytes;
         let (mut sealed, mut stats) = self.seal()?;
-        let lookups = Lookups::read(
+        let lookup_tables = LookupTables::build(
             &sealed.path(),
             None,
-            &Work {
+            &SectionBuild {
                 scratch: &scratch,
                 memory: &memory,
                 sorter_bytes,
-                check: &|| scratch.check_cancelled(),
+                check_cancelled: &|| scratch.check_cancelled(),
             },
         )?;
-        lookups.add_to(&mut sealed, &mut stats, Vec::new(), Vec::new())?;
+        lookup_tables.add_to(&mut sealed, &mut stats, Vec::new(), Vec::new())?;
         sealed.publish()
     }
 }
@@ -239,10 +243,10 @@ mod tests {
         let mut finished = false;
         let failed = halt.side_by_side(
             || {
-                while halt.check().is_ok() {
+                while halt.check_cancelled().is_ok() {
                     std::thread::yield_now();
                 }
-                halt.check()
+                halt.check_cancelled()
             },
             vec![
                 Box::new(|| {

@@ -12,7 +12,7 @@ use crate::{
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     pack::{RowIndex, spatial_index::project_to_segment_m},
     record::{
         PlaceLayer,
@@ -114,7 +114,7 @@ pub(in crate::builder::osm) struct AreasAndTowns<F> {
 
 pub(in crate::builder::osm) fn write(
     scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
+    memory: &Arc<MemoryBudget>,
     forced: bool,
     files: &AtomFiles,
     cache: &Path,

@@ -14,7 +14,7 @@ use crate::{
     builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     pinned,
     record::PlaceLayer,
     search::structured::{cell, cell_box},
@@ -287,7 +287,7 @@ pub(super) fn load(
     footprints: &[super::footprint::Footprint],
     addresses: &super::footprint::Footprint,
     pin: &Pin,
-    budget: &Arc<Budget>,
+    budget: &Arc<MemoryBudget>,
     progress: &Progress,
     forced: bool,
 ) -> Result<Loaded> {

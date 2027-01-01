@@ -1,6 +1,7 @@
 mod address_template;
 #[doc(hidden)]
 pub mod alloc;
+pub mod api;
 mod asks;
 #[doc(hidden)]
 pub mod batch;
@@ -23,6 +24,7 @@ pub mod error;
 #[doc(hidden)]
 pub mod extsort;
 mod feature_properties;
+mod house;
 mod http;
 #[doc(hidden)]
 pub mod licences;
@@ -39,7 +41,6 @@ pub mod record;
 pub mod regions;
 #[doc(hidden)]
 pub mod resources;
-pub mod response;
 #[doc(hidden)]
 pub mod reverse;
 #[doc(hidden)]
@@ -61,9 +62,8 @@ pub use self::http::{cors, limits};
 pub(crate) use self::pack::tiger;
 #[doc(hidden)]
 pub use self::pack::{
-    context, context_postings, enclosing, ids, record_store as records, spatial_index, text_index,
+    context, context_postings, enclosing, ids, records, spatial_index, text_index,
 };
-pub use self::response as api;
 #[doc(hidden)]
 pub use self::search::{confidence, rank, structured};
 #[doc(hidden)]

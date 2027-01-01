@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
 };
 
 const PREFETCH_THREADS: usize = 4;
@@ -73,7 +73,7 @@ impl<T: Spill + Ord> Merge<T> {
     pub(super) fn open(
         scratch: &Arc<Scratch>,
         runs: Vec<Run>,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
     ) -> Result<Self> {
         let buffers = Reservation::forced(budget, runs.iter().map(Run::read_bytes).sum());
         Self::open_reserved(scratch, runs, buffers)
@@ -188,7 +188,7 @@ pub(super) fn premerge_width(runs: usize, fan_in: usize) -> usize {
 pub(super) fn premerge<T: Spill + Ord>(
     scratch: &Arc<Scratch>,
     owner: &Arc<Owner>,
-    budget: &Arc<Budget>,
+    budget: &Arc<MemoryBudget>,
     mut runs: Vec<Run>,
     fan_in: usize,
     read_limit: Option<usize>,
@@ -228,7 +228,7 @@ pub(super) fn check_read_limit(runs: &[Run], limit: usize) -> Result<()> {
 pub(super) fn merge_into<T: Spill + Ord>(
     scratch: &Arc<Scratch>,
     owner: &Arc<Owner>,
-    budget: &Arc<Budget>,
+    budget: &Arc<MemoryBudget>,
     runs: Vec<Run>,
 ) -> std::result::Result<Run, Failure> {
     let depth = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;

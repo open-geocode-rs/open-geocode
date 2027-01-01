@@ -1277,7 +1277,7 @@ Rejected.
 
 ### Lookups remember names and records, never answers
 
-Where. `Memo` in `src/util/memo.rs`, `ReadMemo` in `src/pack/record_store.rs`, and `Hydrated` in `src/pack/mod.rs`.
+Where. `Memo` in `src/util/memo.rs`, `ReadMemo` in `src/pack/records.rs`, and `Hydrated` in `src/pack/mod.rs`.
 
 One lookup reads the same records and folds the same names in several stages, and the next lookup in the same country reads many of them again.
 The Pack never changes while it is served, so what is read from it is kept: decoded records, folded names, postcode weights and dictionary corrections.
@@ -2233,7 +2233,7 @@ The spill thread uses a channel of size 0, and the in-place write is taken when 
 
 ### Floor on the fair share of a spillable buffer
 
-Where. `MIN_FAIR_SHARE_BYTES` and `Budget::fair_share` in `src/memory.rs`.
+Where. `MIN_FAIR_SHARE_BYTES` and `MemoryBudget::fair_share` in `src/memory.rs`.
 
 While buffers that cannot spill hold the pool (such as the node store while ways are assembled), each spillable buffer still gets at least 16 MiB.
 The floor is capped at half a fair share of the whole pool, so all floors together go at most half the limit over it.
@@ -2263,7 +2263,7 @@ Rejected.
 
 ### Imported address rows repeat, dispute or stand alone by distance
 
-Where. `find_repeated_houses`, `KeptHouses` and `REPEATED_HOUSE_RADIUS_M` in `src/builder/osm.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/feature_properties.rs`.
+Where. `find_repeated_houses`, `KeptHouses` and `REPEATED_HOUSE_RADIUS_M` in `src/builder/osm.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/house.rs`.
 
 One record answers for one house.
 An imported row within 100 m of a kept address of its house agrees with it and is dropped.
@@ -2726,7 +2726,7 @@ Rejected.
 
 ### The steps after the last record run side by side
 
-Where. `Halt::side_by_side` and `Lookups::read` in `src/pack/finishing.rs`; `Run::finish` in `src/builder/osm.rs`.
+Where. `Halt::side_by_side` and `LookupTables::build` in `src/pack/lookup_tables.rs`; `Run::finish` in `src/builder/osm.rs`.
 
 Once the records are written nothing changes them, and every later step only reads them.
 Training the address parser, the structured index, the record ids, the prefix lists, the famed list, the place table and the Census sections therefore run at once.
@@ -2750,7 +2750,7 @@ The new build also had the Census columns, the block reads of address files and 
 
 ### The place table is written once, when the Pack is whole
 
-Where. `Lookups::add_to` in `src/pack/finishing.rs`.
+Where. `LookupTables::add_to` in `src/pack/lookup_tables.rs`.
 
 The table is tied to the fingerprint of its Pack, and each section added changes the fingerprint.
 The build reads the places beside the other last steps and writes the table after the last section.
@@ -2867,7 +2867,7 @@ Germany has nine admin levels, three state_district and two city_district.
 
 ### A place without an address says what stands closest
 
-Where. `near` and `label_with_the_street` in `src/response.rs`, and `house_candidates` in `src/pack/spatial_index.rs`.
+Where. `near` and `label_with_the_street` in `src/api.rs`, and `house_candidates` in `src/pack/spatial_index.rs`.
 
 Most places state no address, so a list of one chain's shops was the same line over and over.
 A place that states no street now carries `near`, the closest address within 50 m or else the closest street within 100 m, and that street follows its name in `label`.
@@ -2943,7 +2943,7 @@ The baseline retained a 837 MiB node bitmap for 84.5 MiB of mapped coordinate sl
 
 ### Import Overture Places through DuckDB and resolve matches against OSM
 
-Where. `current_release`, `query`, and `RawPlace::place` in `src/builder/places/overture.rs`, `Place` and `Identity` in `src/builder/places/mod.rs`, `overture_bounds` in `src/builder/osm/pbf.rs`, `same_imported_place` in `src/builder/osm/poi.rs`, `Run::import_overture` in `src/builder/osm.rs`, `Writer::write` in `src/pack/record_store.rs`, and `Catalogue::find_id` in `src/pack/ids.rs`.
+Where. `current_release`, `query`, and `RawPlace::place` in `src/builder/places/overture.rs`, `Place` and `Identity` in `src/builder/places/mod.rs`, `overture_bounds` in `src/builder/osm/pbf.rs`, `same_imported_place` in `src/builder/osm/poi.rs`, `Run::import_overture` in `src/builder/osm.rs`, `Writer::write` in `src/pack/records.rs`, and `Catalogue::find_id` in `src/pack/ids.rs`.
 
 `--overture` reads the current supported Places release through DuckDB. The query projects the fields OG uses and prunes by the footprint's bounding boxes. `Footprint` clips the points to the supplied polygons. Regional builds publish compressed candidate rows only after a complete query, keyed by release and footprint so the same inputs can be replayed when admission rules or POI matching change. OG admits only reviewed provider and licence combinations and carries the notices and original GERS IDs in the Pack.
 
@@ -3068,7 +3068,7 @@ Rejected.
 
 ### Record store interns strings per segment and writes address runs as continuations
 
-Where. `SEGMENT_RECORDS`, `DICTIONARY_BUDGET_FRACTION` and `AddressRun` in `src/pack/record_store.rs`.
+Where. `SEGMENT_RECORDS`, `DICTIONARY_BUDGET_FRACTION` and `AddressRun` in `src/pack/records.rs`.
 
 Strings are interned per segment, not in one dictionary of every distinct string of the input, so the build holds only one segment's dictionary in memory.
 A segment ends after SEGMENT_RECORDS records or once its dictionary uses its share of the build budget (one eighth), whichever comes first, and only between blocks, so a continued address reads its anchor's strings from the same segment.
@@ -3306,7 +3306,7 @@ Rejected.
 
 ### A forward answer carries no score
 
-Where. `ForwardProperties` in `src/response.rs` and `flat_columns` beside it.
+Where. `ForwardProperties` in `src/api.rs` and `flat_columns` beside it.
 
 A forward answer says how good it is by its place in the list and by four fields.
 The order of the list is the ranking.
@@ -3363,7 +3363,7 @@ Subway, pharmacy, apotheek, pike place versus a street in Auckland.
 
 ### A kind of place is its category and the tags that set it apart
 
-Where. `Kind` in `src/categories.rs`, `kind_tags` in `catalog/catalog.py` and `src/builder/osm/poi.rs`, `KIND_FIELD` in `src/pack/text_index.rs`, `of_kinds` in `src/search/mod.rs` and `poi_is_of` in `src/pack/record_store.rs`.
+Where. `Kind` in `src/categories.rs`, `kind_tags` in `catalog/catalog.py` and `src/builder/osm/poi.rs`, `KIND_FIELD` in `src/pack/text_index.rs`, `of_kinds` in `src/search/mod.rs` and `poi_is_of` in `src/pack/records.rs`.
 
 The catalog holds 987 presets in 672 categories, and 376 of the presets share 61 categories.
 Thai restaurant is `amenity=restaurant` with `cuisine=thai`, mosque is `amenity=place_of_worship` with `religion=muslim`, and tennis court is `leisure=pitch` with `sport=tennis`.
@@ -3777,7 +3777,7 @@ Most of those missed in Washington name Arlington, which lies outside that map.
 
 ### The search box lists names, and offers a kind of place or a chain as a search to pick
 
-Where. `Lists`, `AskedKinds` and `searches` in `src/http/server.rs`, `src/http/chains.rs`, `becoming` and `in_words` in `src/categories.rs` and `Search` in `src/response.rs`.
+Where. `Lists`, `AskedKinds` and `searches` in `src/http/server.rs`, `src/http/chains.rs`, `becoming` and `in_words` in `src/categories.rs` and `Search` in `src/api.rs`.
 
 A box has room for about five rows, and the letters of a street often spell a kind of place first: Kerkstraat begins with the Dutch word for a church.
 So `/autocomplete` lists only what is called what is typed, and no place stands there for its kind alone.
@@ -3881,7 +3881,7 @@ A million ids.
 
 ### Answers name a place one way, and highlights follow renames
 
-Where. `name_stated_parts`, `move_highlights` and `relabel` in `src/response.rs`.
+Where. `name_stated_parts`, `move_highlights` and `relabel` in `src/api.rs`.
 
 Each place the source states (town, region, country or a named part of a town) is written as the area of the result's context that it names, so one answer never names a place two ways.
 An address tagged Vienna in Wien says Wien, and with lang says what the area does.
@@ -3899,7 +3899,7 @@ Vienna tagged in Wien.
 
 ### A language renames the street an answer states and nothing else
 
-Where. `localize_street`, `read_street_names` and `relabel_own` in `src/response.rs`, `numbered_street` in `src/record/labels.rs`.
+Where. `localize_street`, `read_street_names` and `relabel_own` in `src/api.rs`, `numbered_street` in `src/record/labels.rs`.
 
 With `lang`, a stored house, a house on an interpolation line, a TIGER or neighbour estimate and a business on a street all go through one function.
 It writes the line again from its parts, the number as it stands and then the street in the language asked, so no kind of answer can lose its number to a translated name.
@@ -4170,7 +4170,7 @@ Contract tests use /geocode?q=king&country=Canada and country=FR.
 
 ### Forward and reverse answers are separate types, not one generic
 
-Where. `ForwardCollection`, `ReverseCollection`, `ForwardFeature`, `ReverseFeature` and `common` in `src/response.rs`.
+Where. `ForwardCollection`, `ReverseCollection`, `ForwardFeature`, `ReverseFeature` and `common` in `src/api.rs`.
 
 The forward and reverse FeatureCollections and their features are written out as types of their own.
 Building them is still shared, through `common` and the builders beside it.
@@ -4210,7 +4210,7 @@ The radius never bounds areas, since they hold the point.
 
 ### Search, autocomplete and reverse read one list of areas
 
-Where. `Covering` in `src/record/chain.rs`, `covering_record` and `covering_point` in `src/pack/mod.rs`, used by `Contexts` in `src/response.rs` and by `src/reverse.rs`.
+Where. `Covering` in `src/record/chain.rs`, `covering_record` and `covering_point` in `src/pack/mod.rs`, used by `Contexts` in `src/api.rs` and by `src/reverse.rs`.
 
 The areas and tiers of an answer come from the atoms at one point and from `name_chain`.
 The Pack stores the result for each record, and that copy is what search and autocomplete read.
@@ -4245,7 +4245,7 @@ They also ask every endpoint that finds a house, batches and the vendor-compatib
 
 ### `hierarchy` lists every area around a result, with or without a tier
 
-Where. `HierarchyArea` in `src/feature_properties.rs`, `Contexts::hierarchy` in `src/response.rs` and the `hierarchy` parameter in `src/http/server.rs`.
+Where. `HierarchyArea` in `src/feature_properties.rs`, `Contexts::hierarchy` in `src/api.rs` and the `hierarchy` parameter in `src/http/server.rs`.
 
 `context` has nine fields and a point can lie in more areas than that, so some areas had no place in an answer.
 `hierarchy` lists each covering area once, largest first, with its id, name, code and OSM `admin_level`.
@@ -4416,7 +4416,7 @@ Provid
 
 ### One house, many copies, merged within 1000 metres
 
-Where. `House::is_same` and `DISPUTED_HOUSE_RADIUS_M` in `src/feature_properties.rs`; `one_per_house` in `src/http/house.rs`.
+Where. `House::is_same` and `DISPUTED_HOUSE_RADIUS_M` in `src/house.rs`; `one_per_house` in `src/http/house.rs`.
 
 Sources place one house at its door, its parcel or its building's middle, which on a large building or lot is a few hundred metres apart.
 Two copies with the same street, number and unit within DISPUTED_HOUSE_RADIUS_M (1000 m) are one house.
@@ -4861,7 +4861,7 @@ Rejected.
 
 ### Reverse areas come from the query point
 
-Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `response::reverse_collection`.
+Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `api::reverse_collection`.
 
 The Pack stores administrative outlines in `areas/atoms`.
 The nearest-address and street searches still choose address and street evidence.

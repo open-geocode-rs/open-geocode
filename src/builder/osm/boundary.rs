@@ -20,7 +20,7 @@ use crate::{
     enclosing::AreaTags,
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
-    memory::Budget,
+    memory::MemoryBudget,
     pack::RowIndex,
     record::chain::{ChainArea, name_chain},
     record::context::{AdminContextTuple, RecordContext},
@@ -1035,7 +1035,7 @@ impl BoundaryIndex {
     pub(super) fn write_reverse_atoms(
         &self,
         scratch: &Arc<Scratch>,
-        memory: &Arc<Budget>,
+        memory: &Arc<MemoryBudget>,
         forced: bool,
         files: &super::areas::AtomFiles,
         cache: &std::path::Path,

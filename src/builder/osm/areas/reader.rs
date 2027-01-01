@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, IoPathExt, Result},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     pinned,
     search::structured::cell,
 };
@@ -47,7 +47,7 @@ impl CachedBlock {
     pub(super) fn read_admitted(
         &self,
         cache: &Path,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         forced: bool,
     ) -> Result<(Reservation, Vec<u8>)> {
         let (path, file) = self.open(cache)?;
@@ -114,7 +114,7 @@ impl AtomFiles {
     pub(in super::super) fn open(
         &self,
         cache: &Path,
-        budget: &Arc<Budget>,
+        budget: &Arc<MemoryBudget>,
         forced: bool,
         check: impl Fn() -> Result<()>,
     ) -> Result<(AtomIndex, Reservation)> {

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use open_geocode::{
     api::{self, ForwardCollection, ReverseCollection},
     pack::Reader,
-    reverse::{GeocodeOptions, PackReverseGeocoder},
+    reverse::{PackReverseGeocoder, ReverseOptions},
     search::{AddressGeocodeOptions, DEFAULT_SEARCH_LIMIT, TextSearchOptions, TextSearcher},
 };
 use serde::Serialize;
@@ -130,7 +130,7 @@ impl Engine {
 
     pub(crate) fn reverse(&self, lat: f64, lon: f64) -> Result<Answer> {
         let started = Instant::now();
-        let response = self.reverse.reverse(GeocodeOptions::at(lon, lat))?;
+        let response = self.reverse.reverse(ReverseOptions::at(lon, lat))?;
         let collection = api::reverse_collection(&self.pack, &response)?;
         let millis = started.elapsed().as_secs_f64() * 1_000.0;
         let hits = collection

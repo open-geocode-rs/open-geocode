@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    BIAS_BANDS, TextAutocompleteOptions, TextSearchHit, TextSearcher, autocomplete_number,
+    BIAS_BANDS, TextSearchHit, TextSearchOptions, TextSearcher, autocomplete_number,
     autocomplete_query_tokens, famed::Lookup, search_key,
 };
 
@@ -111,7 +111,7 @@ pub(super) fn is_place(layer: &str) -> bool {
     .any(|place| place.as_str() == layer)
 }
 
-pub(crate) fn ranks(options: &TextAutocompleteOptions) -> bool {
+pub(crate) fn ranks(options: &TextSearchOptions) -> bool {
     let tokens = search_key(options.query.trim())
         .map(|key| autocomplete_query_tokens(&key))
         .unwrap_or_default();
@@ -125,7 +125,7 @@ struct Ranked {
     begins: bool,
     other_only: bool,
     tier: Tier,
-    fame: Option<u8>,
+    importance: Option<u8>,
     whole: bool,
     own_whole: bool,
     weak: Option<Tier>,
@@ -221,7 +221,7 @@ impl TextSearcher {
 impl TextSearcher {
     pub(crate) fn settlements_called(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         limit: usize,
     ) -> Result<Vec<TextSearchHit>> {
         let name = search_key(options.query.trim()).unwrap_or_default();
@@ -230,7 +230,7 @@ impl TextSearcher {
 
     pub(crate) fn famed_settlements(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         request: &super::Request,
     ) -> Result<Vec<TextSearchHit>> {
         let Some(famed) = &self.famed else {
@@ -283,7 +283,7 @@ impl TextSearcher {
 
 pub(crate) fn rank(
     searcher: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     hits: Vec<TextSearchHit>,
     famous: Vec<TextSearchHit>,
     caller: &super::Caller,
@@ -400,7 +400,7 @@ pub(crate) fn rank(
         let mut weak = None;
         let mut strong = false;
         let mut yields = false;
-        let (begins, other_only, whole, own_whole, tier, fame) = match importance {
+        let (begins, other_only, whole, own_whole, tier, importance) = match importance {
             0 => (
                 true,
                 false,
@@ -496,7 +496,7 @@ pub(crate) fn rank(
             let mut own = folded.own.iter().chain(&folded.alt);
             own.any(|name| name.words.as_deref().is_some_and(is_typed))
         };
-        let settlement = if fame.is_none() && is_settlement(&hit.record.layer) && named() {
+        let settlement = if importance.is_none() && is_settlement(&hit.record.layer) && named() {
             Some((own_whole, size(pack, hit.record_id)?))
         } else {
             None
@@ -517,7 +517,7 @@ pub(crate) fn rank(
             begins,
             other_only,
             tier,
-            fame,
+            importance,
             whole,
             own_whole,
             weak,
@@ -534,11 +534,11 @@ pub(crate) fn rank(
     let band_of = |entry: &Ranked| distance_of(&entry.hit).map(super::focus_band);
     let nearest_famed = ranked
         .iter()
-        .filter(|entry| entry.fame.is_some() && entry.begins && entry.tier > Tier::Out)
+        .filter(|entry| entry.importance.is_some() && entry.begins && entry.tier > Tier::Out)
         .filter_map(band_of)
         .min();
     for entry in &mut ranked {
-        if entry.fame.is_none()
+        if entry.importance.is_none()
             && entry.tier == Tier::Here
             && band_of(entry)
                 .zip(nearest_famed)
@@ -550,18 +550,24 @@ pub(crate) fn rank(
     let best = ranked
         .iter()
         .filter(|entry| entry.begins && entry.tier > Tier::Out)
-        .filter_map(|entry| entry.fame)
+        .filter_map(|entry| entry.importance)
         .max()
         .unwrap_or_default();
     for entry in &mut ranked {
-        if entry.yields && entry.fame.is_some_and(|fame| best - fame >= FAME_GROUP) {
+        if entry.yields
+            && entry
+                .importance
+                .is_some_and(|importance| best - importance >= FAME_GROUP)
+        {
             entry.tier = Tier::Reach;
         }
     }
     let promoted = |entry: &Ranked| {
         entry.tier > Tier::Out
             && entry.whole
-            && entry.fame.is_some_and(|fame| best - fame < FAME_GROUP)
+            && entry
+                .importance
+                .is_some_and(|importance| best - importance < FAME_GROUP)
     };
     let own_promoted = ranked
         .iter()
@@ -584,8 +590,9 @@ pub(crate) fn rank(
         let one_is_called_so = entries
             .iter()
             .any(|entry| entry.tier > Tier::Out && entry.called == Called::AsTyped);
-        let (famed, legacy): (Vec<_>, Vec<_>) =
-            entries.into_iter().partition(|entry| entry.fame.is_some());
+        let (famed, legacy): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|entry| entry.importance.is_some());
         let (strong, weak): (Vec<_>, Vec<_>) = famed.into_iter().partition(|entry| entry.strong);
         let (weak_local, weak): (Vec<_>, Vec<_>) = weak.into_iter().partition(|entry| entry.local);
         let (local, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(|entry| {
@@ -606,7 +613,7 @@ pub(crate) fn rank(
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.weak.is_some())
-        .max_by_key(|(at, entry)| (entry.weak, entry.fame, std::cmp::Reverse(*at)))
+        .max_by_key(|(at, entry)| (entry.weak, entry.importance, std::cmp::Reverse(*at)))
         .map(|(at, _)| at)
         && at > WEAK_ROW
     {
@@ -642,7 +649,7 @@ fn size(pack: &Reader, record_id: RowIndex) -> Result<std::cmp::Reverse<u8>> {
 
 fn settlements_named(
     searcher: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     name: &str,
     limit: usize,
 ) -> Result<Vec<TextSearchHit>> {
@@ -687,16 +694,16 @@ fn settlements_named(
 }
 
 fn fame_ordered(mut famed: Vec<Ranked>) -> impl Iterator<Item = Ranked> {
-    famed.sort_by_key(|entry| std::cmp::Reverse(entry.fame));
+    famed.sort_by_key(|entry| std::cmp::Reverse(entry.importance));
     let mut grouped = Vec::with_capacity(famed.len());
     let mut leader = None;
     let mut group = 0usize;
     for entry in famed {
-        let fame = entry.fame.unwrap_or_default();
+        let importance = entry.importance.unwrap_or_default();
         match leader {
-            Some(top) if top - fame < FAME_GROUP => {}
+            Some(top) if top - importance < FAME_GROUP => {}
             _ => {
-                leader = Some(fame);
+                leader = Some(importance);
                 group += 1;
             }
         }
@@ -709,7 +716,7 @@ fn fame_ordered(mut famed: Vec<Ranked>) -> impl Iterator<Item = Ranked> {
             entry.other_only,
             entry.depth,
             !entry.local,
-            std::cmp::Reverse(entry.fame),
+            std::cmp::Reverse(entry.importance),
         )
     });
     grouped.into_iter().map(|(_, entry)| entry)
@@ -785,7 +792,7 @@ fn merge_items(pack: &Reader, ranked: Vec<Ranked>) -> Result<Vec<Ranked>> {
             held.whole |= entry.whole;
             held.own_whole |= entry.own_whole;
             held.tier = held.tier.max(entry.tier);
-            held.fame = held.fame.max(entry.fame);
+            held.importance = held.importance.max(entry.importance);
             held.settlement = match (held.settlement, entry.settlement) {
                 (Some(one), Some(other)) => Some(one.max(other)),
                 (one, other) => one.or(other),

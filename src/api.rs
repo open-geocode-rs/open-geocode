@@ -20,7 +20,7 @@ use crate::{
         ObjectType, PlaceLayer, Record, RoadClass,
     },
     records, reverse,
-    reverse::{GeocodeResponse, MatchKind},
+    reverse::{MatchKind, ReverseResponse},
     search::TextSearchHit,
     spatial_index,
 };
@@ -1689,7 +1689,7 @@ fn area_evidence(
     Ok(evidence)
 }
 
-pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
+pub fn reverse_collection(pack: &Reader, response: &ReverseResponse) -> Result<ReverseCollection> {
     let mut contexts = Contexts::new(pack);
     let mut features = Vec::new();
     if let Some(result) = &response.result
@@ -2792,7 +2792,7 @@ mod tests {
             reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack)).expect("reverse");
         let [lon, lat] = BUENOS_AIRES;
         let response = geocoder
-            .reverse(reverse::GeocodeOptions::at(lon, lat))
+            .reverse(reverse::ReverseOptions::at(lon, lat))
             .expect("answer");
         let collection = reverse_collection(&pack, &response).expect("collection");
         let credits = serde_json::to_value(&collection.geocoding.attribution).expect("json");

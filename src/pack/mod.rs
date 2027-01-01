@@ -23,7 +23,7 @@ use crate::{
     enclosing::AreaTags,
     extsort::{CheckpointDirectory, Scratch, ScratchFile},
     feature_properties::ContextArea,
-    memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
+    memory::{MAX_DERIVED_BUDGET_BYTES, MemoryBudget},
     parse::lattice::dictionary::{Builder, RecordNames},
     record::chain::{ChainTown, Covering, name_chain},
     record::labels,
@@ -31,10 +31,9 @@ use crate::{
         InterpolationRecord, Layer, PlaceLayer, Prominence, Record, RejectedRecord, StreetRecord,
         place_rank,
     },
-    records,
     text_index::PostcodeAreas,
 };
-use record_store::ContextRef;
+use records::ContextRef;
 
 pub use crate::{
     record::context::{AdminContextTuple, RecordContext},
@@ -46,13 +45,13 @@ pub use crate::record::RowIndex;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
-pub(crate) mod finishing;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod ids;
+pub(crate) mod lookup_tables;
 pub mod places;
 mod publication;
-pub mod record_store;
+pub mod records;
 pub mod spatial_index;
 mod street_names;
 pub mod text_index;
@@ -454,7 +453,7 @@ fn zone_of(entry: &[u8; AREA_ZONE_BYTES]) -> u16 {
 
 #[derive(Debug, Clone)]
 pub struct WriterOptions {
-    pub memory: Arc<Budget>,
+    pub memory: Arc<MemoryBudget>,
     pub text_index_memory_bytes: usize,
     pub sorter_bytes: usize,
 }
@@ -462,7 +461,7 @@ pub struct WriterOptions {
 impl Default for WriterOptions {
     fn default() -> Self {
         Self {
-            memory: Budget::unlimited(),
+            memory: MemoryBudget::unlimited(),
             text_index_memory_bytes: DEFAULT_TEXT_INDEX_MEMORY_BYTES,
             sorter_bytes: MAX_DERIVED_BUDGET_BYTES,
         }
@@ -499,7 +498,7 @@ struct AreaZones {
 #[derive(Debug)]
 pub struct Writer {
     scratch: Arc<Scratch>,
-    pub(crate) memory: Arc<Budget>,
+    pub(crate) memory: Arc<MemoryBudget>,
     pub(crate) sorter_bytes: usize,
     records: records::Writer,
     contexts: TupleWriter,
@@ -1651,8 +1650,8 @@ pub struct Reader {
     pub(crate) tiger_side_blocks: tiger::Blocks,
     pub(crate) tiger_side_zips: tiger::Blocks,
     pub(crate) tiger_zcta: tiger::Blocks,
-    hydrated: record_store::ReadMemo<RowIndex, Arc<Hydrated>>,
-    context_records: record_store::ReadMemo<RowIndex, Option<ContextRecord>>,
+    hydrated: records::ReadMemo<RowIndex, Arc<Hydrated>>,
+    context_records: records::ReadMemo<RowIndex, Option<ContextRecord>>,
 }
 
 #[derive(Debug)]
@@ -1775,8 +1774,8 @@ impl Reader {
             tiger_side_blocks,
             tiger_side_zips,
             tiger_zcta,
-            hydrated: record_store::ReadMemo::holding(HYDRATED_RECORDS),
-            context_records: record_store::ReadMemo::holding(HYDRATED_RECORDS),
+            hydrated: records::ReadMemo::holding(HYDRATED_RECORDS),
+            context_records: records::ReadMemo::holding(HYDRATED_RECORDS),
         })
     }
 
@@ -2873,7 +2872,7 @@ mod tests {
         let dir = TempDir::new("text-checkpoint");
         let scratch_path = dir.join("scratch");
         let scratch = Scratch::create(&scratch_path).expect("scratch");
-        let budget = Budget::new(32 << 20);
+        let budget = MemoryBudget::new(32 << 20);
         let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
         let document = prepared_address(&text);
         text.add_batch(vec![document], false).expect("add document");
@@ -2926,7 +2925,7 @@ mod tests {
         let dir = TempDir::new("failed-text-merge");
         let scratch_path = dir.join("scratch");
         let scratch = Scratch::create(&scratch_path).expect("scratch");
-        let budget = Budget::new(32 << 20);
+        let budget = MemoryBudget::new(32 << 20);
         let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
         let document = prepared_address(&text);
         text.add_batch(vec![document], false).expect("add document");
@@ -3232,7 +3231,7 @@ mod tests {
     fn text_index_memory_fits_the_budget_and_waits_for_records() {
         let dir = TempDir::new("text-memory");
         let root = dir.join("pack");
-        let memory = Budget::new(64 << 20);
+        let memory = MemoryBudget::new(64 << 20);
         let writer = Writer::create_with(
             &root,
             &WriterOptions {

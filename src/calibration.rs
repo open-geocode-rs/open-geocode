@@ -12,10 +12,7 @@ use crate::{
     pack,
     rank::{self, Ranker},
     record::{AddressRecord, Layer},
-    search::{
-        TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
-        confidence_eligible,
-    },
+    search::{TextSearchHit, TextSearchOptions, TextSearcher, confidence_eligible},
     text_index::street_search_text,
     util::geo::{haversine_m, quantize},
     util::{fold::search_key, geo::point_lon_lat},
@@ -355,7 +352,7 @@ fn row_examples(
         take(searcher.search(&TextSearchOptions::new(query.clone(), ANSWERS_PER_QUERY))?);
     }
     if let Some(prefix) = prefix {
-        let options = TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY);
+        let options = TextSearchOptions::new(prefix, ANSWERS_PER_QUERY);
         let request = searcher.request();
         let typed = searcher.typed_places(&options.query, &options.countries, &request)?;
         take(searcher.autocomplete(&options, &typed)?);

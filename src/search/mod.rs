@@ -41,7 +41,7 @@ use crate::{
     categories::Kind,
     confidence::{Agreement, Features},
     context_postings::ContextPostings,
-    pack::{self, Point, PointPrecision, RowIndex, Summary, record_store::ReadMemo},
+    pack::{self, Point, PointPrecision, RowIndex, Summary, records::ReadMemo},
     parse::{
         lattice::{
             self, Explanation, LabelSet, LatticeTagger, PlaceNesting, Tokens, automaton_builder,
@@ -263,8 +263,6 @@ impl<'a> Filters<'a> {
             })
     }
 }
-
-pub type TextAutocompleteOptions = TextSearchOptions;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TextSearchHit {
@@ -1927,7 +1925,7 @@ pub struct Caller {
 
 pub fn rank_places(
     searcher: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     hits: Vec<TextSearchHit>,
     caller: &Caller,
     read: bool,
@@ -1966,7 +1964,7 @@ pub fn rank_places(
 pub fn suggest(
     addresses: &TextSearcher,
     places: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     let hits = suggest_expanded(addresses, places, options, typed)?;
@@ -1976,7 +1974,7 @@ pub fn suggest(
 fn suggest_expanded(
     addresses: &TextSearcher,
     places: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     let hits = suggest_written(addresses, places, options, typed)?;
@@ -1984,7 +1982,7 @@ fn suggest_expanded(
         return Ok(hits);
     }
     for query in addresses.abbreviation_texts(&options.query)? {
-        let full = TextAutocompleteOptions {
+        let full = TextSearchOptions {
             query,
             ..options.clone()
         };
@@ -2000,7 +1998,7 @@ fn suggest_expanded(
 fn suggest_written(
     addresses: &TextSearcher,
     places: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     let hits = suggest_typed(addresses, places, options, typed)?;
@@ -2017,7 +2015,7 @@ fn suggest_written(
     if before.split_whitespace().count() < 2 {
         return Ok(hits);
     }
-    let shorter = TextAutocompleteOptions {
+    let shorter = TextSearchOptions {
         query: before.trim_end_matches([',', ' ']).to_owned(),
         ..options.clone()
     };
@@ -2039,7 +2037,7 @@ fn suggest_written(
 pub(crate) fn suggest_text(
     addresses: &TextSearcher,
     places: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
 ) -> Result<Vec<TextSearchHit>> {
     let request = addresses.request();
     let typed = addresses.typed_places(&options.query, &options.countries, &request)?;
@@ -2049,7 +2047,7 @@ pub(crate) fn suggest_text(
 fn suggest_typed(
     addresses: &TextSearcher,
     places: &TextSearcher,
-    options: &TextAutocompleteOptions,
+    options: &TextSearchOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
     if options.layer.as_deref() == Some(Layer::Poi.as_str()) {
@@ -2181,9 +2179,7 @@ fn suggest_typed(
     }
 }
 
-fn autocomplete_country_alias(
-    options: &TextAutocompleteOptions,
-) -> Option<TextAutocompleteOptions> {
+fn autocomplete_country_alias(options: &TextSearchOptions) -> Option<TextSearchOptions> {
     let (address, suffix) = options.query.rsplit_once(',')?;
     let country = crate::iso::alpha2_of(suffix.trim())?;
     let number = address.split_whitespace().next()?;
@@ -2197,7 +2193,7 @@ fn autocomplete_country_alias(
     {
         return None;
     }
-    Some(TextAutocompleteOptions {
+    Some(TextSearchOptions {
         query: format!("{}, {country}", address.trim_end()),
         countries: vec![country.to_string()],
         ..options.clone()
@@ -2912,7 +2908,7 @@ mod tests {
     fn write_listed(writer: &mut PackFixture) {
         use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Record};
 
-        let fame = |importance| Prominence {
+        let prominence = |importance| Prominence {
             importance,
             linked: true,
             languages: 10,
@@ -2921,7 +2917,7 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    prominence: fame(importance),
+                    prominence: prominence(importance),
                     ..place_record(
                         name,
                         "town",
@@ -2937,7 +2933,7 @@ mod tests {
                     .iter()
                     .map(std::string::ToString::to_string)
                     .collect(),
-                prominence: fame(importance),
+                prominence: prominence(importance),
                 ..poi(object_id, name, "tourism:attraction", at)
             })
         };
@@ -3103,7 +3099,7 @@ mod tests {
         focus: Option<[f64; 2]>,
     ) -> Vec<String> {
         let searcher = TextSearcher::open(pack).expect("searcher");
-        let options = TextAutocompleteOptions {
+        let options = TextSearchOptions {
             query: query.to_string(),
             limit: 10,
             layer: layer.map(str::to_string),
@@ -3211,7 +3207,7 @@ mod tests {
     fn a_near_street_goes_before_a_lesser_known_place_and_after_a_well_known_one() {
         let searcher = TextSearcher::open(&*LISTED).expect("searcher");
         let first = |query: &str| {
-            let options = TextAutocompleteOptions {
+            let options = TextSearchOptions {
                 query: query.to_string(),
                 limit: 10,
                 layer: None,
@@ -3238,7 +3234,7 @@ mod tests {
 
     fn first_ranked(query: &str) -> Option<String> {
         let searcher = TextSearcher::open(&*LISTED).expect("searcher");
-        let options = TextAutocompleteOptions {
+        let options = TextSearchOptions {
             query: query.to_string(),
             limit: 10,
             layer: None,
@@ -3284,7 +3280,7 @@ mod tests {
     fn a_namesake_near_the_caller_is_found_past_better_known_places_far_away() {
         let searcher = TextSearcher::open(&*LISTED).expect("searcher");
         let famed = searcher.famed.as_ref().expect("famed");
-        let options = TextAutocompleteOptions {
+        let options = TextSearchOptions {
             query: "oslo".to_string(),
             limit: 10,
             layer: None,
@@ -3376,7 +3372,7 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|hit| hit.confidence.is_none()));
         let suggestions = searcher
-            .autocomplete_text(&TextAutocompleteOptions::new("10 King St", 5))
+            .autocomplete_text(&TextSearchOptions::new("10 King St", 5))
             .expect("autocomplete");
         assert!(suggestions.iter().all(|hit| hit.confidence.is_some()));
         assert!(suggestions.iter().all(|hit| hit.features.prefix));
@@ -3401,7 +3397,7 @@ mod tests {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
         let mut seen = 0;
         for query in ["342 Prince Albert St", "342 Albert Street", "342 Albert St"] {
-            let options = TextAutocompleteOptions::new(query, 5);
+            let options = TextSearchOptions::new(query, 5);
             let suggestions = searcher.autocomplete_text(&options).expect("autocomplete");
             for hit in suggestions {
                 if hit.record.address.housenumber.as_deref() == Some("342") {
@@ -3443,9 +3439,9 @@ mod tests {
             "house 5 lies past the east edge, though its group's extent meets the box"
         );
         let suggestions = searcher
-            .autocomplete_text(&TextAutocompleteOptions {
+            .autocomplete_text(&TextSearchOptions {
                 bbox: Some(bbox),
-                ..TextAutocompleteOptions::new("2 Birch", 5)
+                ..TextSearchOptions::new("2 Birch", 5)
             })
             .expect("autocomplete");
         assert_eq!(hit_ids(&suggestions), ["osm:node:32"]);
@@ -3804,9 +3800,9 @@ mod tests {
             ("ж.к. Илинден бл47", None, &["osm:node:1251"]),
             ("ж.к. Илинден блок 47 Соф", None, &["osm:node:1251"]),
         ] {
-            let options = TextAutocompleteOptions {
+            let options = TextSearchOptions {
                 focus,
-                ..TextAutocompleteOptions::new(query, 5)
+                ..TextSearchOptions::new(query, 5)
             };
             for hits in [
                 searcher.autocomplete_text(&options).expect("autocomplete"),
@@ -3963,7 +3959,7 @@ mod tests {
             (&abbreviated, "пр-кт побед", "osm:way:1131"),
             (&abbreviated, "проспект побед", "osm:way:1131"),
         ] {
-            let hits = suggest_text(searcher, searcher, &TextAutocompleteOptions::new(query, 5))
+            let hits = suggest_text(searcher, searcher, &TextSearchOptions::new(query, 5))
                 .expect("autocomplete");
             assert_eq!(hit_ids(&hits).first(), Some(&expected), "{query}");
         }
@@ -3990,7 +3986,7 @@ mod tests {
         assert_eq!(toronto[0], "osm:node:1304", "the stated unit ranks first");
         assert_eq!(toronto.len(), 2);
         let autocomplete = searcher
-            .autocomplete_text(&TextAutocompleteOptions::new("13 spruce", 5))
+            .autocomplete_text(&TextSearchOptions::new("13 spruce", 5))
             .expect("autocomplete");
         assert_eq!(hit_ids(&autocomplete), vec!["osm:node:1308"]);
     }
@@ -4149,10 +4145,7 @@ fn plan_ranking(
 mod postcodes;
 
 impl TextSearcher {
-    pub fn postcode_reading(
-        &self,
-        options: &TextAutocompleteOptions,
-    ) -> Result<Vec<TextSearchHit>> {
+    pub fn postcode_reading(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
         self.postcodes().postcode_reading(options)
     }
 
@@ -4271,7 +4264,7 @@ fn rate(confidence: Option<&confidence::Model>, hits: &mut [TextSearchHit]) {
     }
     let houses = hits
         .iter()
-        .map(|hit| crate::feature_properties::House::from_hit(&hit.record))
+        .map(|hit| crate::house::House::from_hit(&hit.record))
         .collect::<Vec<_>>();
     for index in 0..hits.len() {
         let (before, tail) = hits.split_at_mut(index);
@@ -4348,7 +4341,7 @@ pub use completion::TypedPlaces;
 impl TextSearcher {
     pub fn place_in_area(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         self.completion(&request.for_a_lookup())
@@ -4357,7 +4350,7 @@ impl TextSearcher {
 
     pub fn short_named(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         self.completion(&request.for_a_lookup())
@@ -4366,7 +4359,7 @@ impl TextSearcher {
 
     pub(crate) fn in_scope(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
         hit: &TextSearchHit,
     ) -> Result<bool> {
         in_scope(&self.pack, options, hit)
@@ -4381,11 +4374,7 @@ impl TextSearcher {
     }
 }
 
-fn in_scope(
-    pack: &pack::Reader,
-    options: &TextAutocompleteOptions,
-    hit: &TextSearchHit,
-) -> Result<bool> {
+fn in_scope(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> Result<bool> {
     let layer = options.layer.as_deref().map(str::trim).unwrap_or_default();
     if !layer.is_empty() && layer != hit.record.layer {
         return Ok(false);

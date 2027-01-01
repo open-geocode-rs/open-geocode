@@ -1,7 +1,7 @@
 use crate::{
     error::Result,
     record::{Brand, Layer},
-    search::{BIAS_RADIUS_M, Request, TextAutocompleteOptions, TextSearchHit, TextSearcher},
+    search::{BIAS_RADIUS_M, Request, TextSearchHit, TextSearchOptions, TextSearcher},
     util::fold::search_key,
 };
 
@@ -37,7 +37,7 @@ impl Chain {
 
 pub(crate) struct Branches<'a> {
     pub(crate) places: &'a TextSearcher,
-    pub(crate) options: &'a TextAutocompleteOptions,
+    pub(crate) options: &'a TextSearchOptions,
     pub(crate) request: &'a Request,
 }
 

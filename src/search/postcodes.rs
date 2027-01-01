@@ -9,7 +9,7 @@ pub(super) struct Postcodes<'a> {
 impl Postcodes<'_> {
     pub(super) fn postcode_reading(
         &self,
-        options: &TextAutocompleteOptions,
+        options: &TextSearchOptions,
     ) -> Result<Vec<TextSearchHit>> {
         if options
             .layer
@@ -497,7 +497,7 @@ impl Postcodes<'_> {
 
     pub(super) fn postcode_records_in(
         &self,
-        options: Option<&TextAutocompleteOptions>,
+        options: Option<&TextSearchOptions>,
         terms: &[String],
         limit: usize,
     ) -> Result<Vec<RowIndex>> {
@@ -647,10 +647,10 @@ mod tests {
         let ids = |countries: &[&str], bbox| {
             searcher
                 .postcodes()
-                .postcode_reading(&TextAutocompleteOptions {
+                .postcode_reading(&TextSearchOptions {
                     countries: countries.iter().map(ToString::to_string).collect(),
                     bbox,
-                    ..TextAutocompleteOptions::new("2110", 10)
+                    ..TextSearchOptions::new("2110", 10)
                 })
                 .expect("reading")
                 .into_iter()

@@ -1136,9 +1136,9 @@ mod tests {
                 _ => suggest_text(
                     &geocode,
                     &places,
-                    &TextAutocompleteOptions {
+                    &TextSearchOptions {
                         focus,
-                        ..TextAutocompleteOptions::new(query, 5)
+                        ..TextSearchOptions::new(query, 5)
                     },
                 )
                 .expect("suggest"),
@@ -1235,9 +1235,9 @@ mod tests {
             between(ordered(&geocode));
             let suggestions = reach::rank(
                 &geocode,
-                &TextAutocompleteOptions {
+                &TextSearchOptions {
                     focus: Some(near),
-                    ..TextAutocompleteOptions::new("Linden Coffee", 4)
+                    ..TextSearchOptions::new("Linden Coffee", 4)
                 },
                 hits,
                 Vec::new(),

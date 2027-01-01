@@ -167,10 +167,10 @@ fn code_readings(
         }
     }
     let mut roles = [(Label::Region, region), (Label::Country, country)];
-    roles.sort_by_key(|(role, fame)| (std::cmp::Reverse(*fame), *role != code.label));
+    roles.sort_by_key(|(role, importance)| (std::cmp::Reverse(*importance), *role != code.label));
     let mut readings = Vec::new();
-    for (role, fame) in roles {
-        if fame.is_some() {
+    for (role, importance) in roles {
+        if importance.is_some() {
             let mut read = first.clone();
             for part in &mut read.pieces[start..at] {
                 part.label = Label::Locality;
@@ -980,12 +980,12 @@ impl TextSearcher {
             return Ok(Vec::new());
         };
         let focus = [point.lon, point.lat];
-        let complete = TextAutocompleteOptions {
+        let complete = TextSearchOptions {
             layer: Some(Layer::Address.as_str().to_owned()),
             countries: filters.countries.to_vec(),
             focus: Some(focus),
             bbox: filters.bbox.or_else(|| Some(bias_bounds(focus))),
-            ..TextAutocompleteOptions::new(words[..end].join(" "), 3)
+            ..TextSearchOptions::new(words[..end].join(" "), 3)
         };
         let town = town.join(" ");
         Ok(self

@@ -22,7 +22,7 @@ use crate::{
     country::CountryCode,
     error::{Error, Result},
     licences,
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
         SourceProvenance,
@@ -267,7 +267,7 @@ impl Engine {
         )
     }
 
-    fn reserve(workers: usize, budget: &Arc<Budget>) -> Self {
+    fn reserve(workers: usize, budget: &Arc<MemoryBudget>) -> Self {
         let (threads, bytes) = Self::size(workers, budget.limit().saturating_sub(budget.used()));
         Self {
             threads,
@@ -275,7 +275,7 @@ impl Engine {
         }
     }
 
-    fn admit(workers: usize, budget: &Arc<Budget>, leave: usize) -> Option<Self> {
+    fn admit(workers: usize, budget: &Arc<MemoryBudget>, leave: usize) -> Option<Self> {
         let available = budget.limit().saturating_sub(budget.used().max(leave));
         let (threads, bytes) = Self::size(workers, available);
         let mut memory = Reservation::empty(budget);
@@ -578,7 +578,7 @@ pub(in crate::builder) struct ImportOptions<'a> {
     pub scratch: &'a Path,
     pub cache: &'a Path,
     pub verified: &'a VerifiedPlaces,
-    pub memory: &'a Arc<Budget>,
+    pub memory: &'a Arc<MemoryBudget>,
 }
 
 pub(in crate::builder) fn import(
@@ -1405,7 +1405,7 @@ mod tests {
 
     #[test]
     fn the_query_engine_uses_available_budget_and_releases_its_reservation() {
-        let budget = Budget::new(512 << 20);
+        let budget = MemoryBudget::new(512 << 20);
         let other_work = Reservation::forced(&budget, 128 << 20);
         {
             let engine = Engine::reserve(12, &budget);
@@ -1443,7 +1443,7 @@ mod tests {
             (12, 128, 4, 256),
             (64, 3_072, 32, 2_048),
         ] {
-            let budget = Budget::new(budget_mib << 20);
+            let budget = MemoryBudget::new(budget_mib << 20);
             let engine = Engine::reserve(workers, &budget);
             assert_eq!((engine.threads, budget.used()), (threads, memory_mib << 20));
         }
@@ -1460,7 +1460,7 @@ mod tests {
         let mut writer = zstd::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
         writeln!(writer, "{}", feature()).unwrap();
         writer.finish().unwrap();
-        let memory = Budget::new(128 << 20);
+        let memory = MemoryBudget::new(128 << 20);
         let run = |verification: &VerifiedPlaces, places: &mut Vec<Place>| {
             import(
                 &ImportOptions {
@@ -1518,7 +1518,7 @@ mod tests {
                 scratch: &temp,
                 cache: &temp,
                 verified: &reviewed(),
-                memory: &Budget::new(1 << 30),
+                memory: &MemoryBudget::new(1 << 30),
             },
             None,
             || Ok(()),
@@ -1566,7 +1566,7 @@ mod tests {
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
         assert_eq!(scratch.peak_bytes(), 0);
         let mut sites = Vec::new();
-        let memory = Budget::new(1 << 30);
+        let memory = MemoryBudget::new(1 << 30);
         let options = ImportOptions {
             release,
             footprint: &footprint,
@@ -1620,7 +1620,7 @@ mod tests {
         let release = "2026-11-18.0";
         let path = footprint.cache_path(&cache, release).unwrap();
         let rows = [feature().to_string()];
-        let memory = Budget::new(1 << 30);
+        let memory = MemoryBudget::new(1 << 30);
         let options = ImportOptions {
             release,
             footprint: &footprint,
@@ -1678,7 +1678,7 @@ mod tests {
         let temp = TempDir::new("overture-early-worldwide");
         let scratch = crate::extsort::Scratch::create(temp.join("scratch")).unwrap();
         let cache = temp.join("cache");
-        let memory = Budget::new(1 << 30);
+        let memory = MemoryBudget::new(1 << 30);
         let footprint = Footprint::load(&[(vec![[-180.0, -90.0, 180.0, 90.0]], None)]).unwrap();
         let early = EarlyQuery::from_rows(
             &footprint,

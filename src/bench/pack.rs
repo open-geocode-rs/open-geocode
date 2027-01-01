@@ -14,8 +14,8 @@ use crate::{
     builder::report::{BuilderReport, PhaseTimings, ScratchReport, Throughput},
     pack::{AUDIT_DIR, BUILD_REPORT_FILE, Manifest, Reader},
     record::{Layer, ObjectType, Record},
-    reverse::{GeocodeOptions, PackReverseGeocoder},
-    search::{TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher},
+    reverse::{PackReverseGeocoder, ReverseOptions},
+    search::{TextSearchHit, TextSearchOptions, TextSearcher},
     util::fold::search_key,
 };
 
@@ -340,9 +340,9 @@ fn benchmark_autocomplete_cases(
     let places = searcher.places();
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (product, layer) = product(searcher, &places, case.layer.as_deref());
-        let options = TextAutocompleteOptions {
+        let options = TextSearchOptions {
             layer,
-            ..TextAutocompleteOptions::new(case.query.clone(), limit)
+            ..TextSearchOptions::new(case.query.clone(), limit)
         };
         let request = searcher.request();
         let typed = searcher.typed_places(&options.query, &options.countries, &request)?;
@@ -407,7 +407,7 @@ fn benchmark_reverse_cases(
     for case in cases {
         let mut result_present = false;
         let durations = measure_iterations(iterations, warmup, || {
-            let response = geocoder.reverse(GeocodeOptions::at(case.lon, case.lat))?;
+            let response = geocoder.reverse(ReverseOptions::at(case.lon, case.lat))?;
             result_present = response.result.is_some();
             Ok(())
         })?;

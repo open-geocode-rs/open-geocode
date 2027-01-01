@@ -866,7 +866,7 @@ fn write_places(writer: &mut PackFixture) {
     writer.add(&city(19_999, known), None).expect("france");
     writer.add(&cafe(19_998, known), None).expect("known cafe");
 
-    let fame = |importance| Prominence {
+    let prominence = |importance| Prominence {
         importance,
         linked: true,
         languages: 10,
@@ -881,7 +881,7 @@ fn write_places(writer: &mut PackFixture) {
             PlaceLayer::Locality,
             PlaceRecord {
                 alt_names: alt_names.iter().map(ToString::to_string).collect(),
-                prominence: fame(importance),
+                prominence: prominence(importance),
                 wikidata,
                 ..place_record(
                     name,

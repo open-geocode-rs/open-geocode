@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     error::{Error, IoPathExt, Result},
-    memory::{Budget, Reservation},
+    memory::{MemoryBudget, Reservation},
 };
 
 const ITEM_BYTES: usize = std::mem::size_of::<u32>() + std::mem::size_of::<u8>();
@@ -20,7 +20,7 @@ pub struct QRank {
 }
 
 impl QRank {
-    pub fn load(path: &Path, budget: &Arc<Budget>) -> Result<Self> {
+    pub fn load(path: &Path, budget: &Arc<MemoryBudget>) -> Result<Self> {
         let file = File::open(path).at("failed to open", path)?;
         let mut reader = BufReader::new(file);
         let gzipped = reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
@@ -32,7 +32,7 @@ impl QRank {
         Self::read(BufReader::new(reader), budget)
     }
 
-    fn read(reader: impl BufRead, budget: &Arc<Budget>) -> Result<Self> {
+    fn read(reader: impl BufRead, budget: &Arc<MemoryBudget>) -> Result<Self> {
         let mut rows = Vec::new();
         let mut memory = Reservation::empty(budget);
         for (number, line) in reader.lines().enumerate() {
@@ -93,12 +93,12 @@ mod tests {
     #[test]
     fn ranks_items_by_their_page_views_on_a_log_scale() {
         let csv = "Entity,QRank\nQ5296,4958942240\nQ90,1000000\nQ7,0\n";
-        let qrank = QRank::read(csv.as_bytes(), &Budget::unlimited()).expect("qrank");
+        let qrank = QRank::read(csv.as_bytes(), &MemoryBudget::unlimited()).expect("qrank");
         assert_eq!(qrank.len(), 3);
         assert!(qrank.importance(5296) > qrank.importance(90));
         assert!(qrank.importance(90) > qrank.importance(7));
         assert_eq!(qrank.importance(7), 1, "ranked, however little read");
         assert_eq!(qrank.importance(8), 0, "not ranked");
-        assert!(QRank::read(b"Q1;5\n".as_slice(), &Budget::unlimited()).is_err());
+        assert!(QRank::read(b"Q1;5\n".as_slice(), &MemoryBudget::unlimited()).is_err());
     }
 }
