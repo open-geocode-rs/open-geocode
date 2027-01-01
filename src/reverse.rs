@@ -4,8 +4,7 @@ use crate::error::Result;
 use serde::Serialize;
 
 use crate::{
-    builder::osm::areas::runtime,
-    pack::{self, ContextRecord, RowIndex, spatial_index},
+    pack::{self, ContextRecord, RowIndex, areas, spatial_index},
     record::{AddressRecord, Layer, PlaceLayer, Record, chain::Covering, labels},
 };
 
@@ -152,7 +151,7 @@ pub struct Evidence {
     #[serde(skip)]
     pub(crate) covering: Covering,
     #[serde(skip)]
-    pub(crate) atom_areas: [runtime::Hit; PlaceLayer::ALL.len()],
+    pub(crate) atom_areas: [areas::Hit; PlaceLayer::ALL.len()],
 }
 
 #[derive(Clone)]
@@ -161,7 +160,7 @@ struct AtomContext {
     ids: Vec<RowIndex>,
     postcode_row: Option<RowIndex>,
     covering: Covering,
-    hits: [runtime::Hit; PlaceLayer::ALL.len()],
+    hits: [areas::Hit; PlaceLayer::ALL.len()],
 }
 
 impl ReverseResponse {
@@ -213,7 +212,7 @@ impl PackReverseGeocoder {
         options: ReverseOptions,
         accuracy_m: Option<f64>,
     ) -> Result<AtomContext> {
-        let runtime::AtPoint { mut covering, hits } =
+        let areas::AtPoint { mut covering, hits } =
             (self.pack.atoms()).at(options.lon, options.lat, accuracy_m)?;
         self.pack.add_derived_country(&mut covering)?;
         let mut context = Context::default();

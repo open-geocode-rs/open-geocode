@@ -4,14 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::Result,
-    memory::Reservation,
+    geo::fixed,
+    memory::{Reservation, reserve},
     search::structured::{box_rows, cell},
 };
 
-use super::{
-    areas::{Bounds, reserve},
-    containment::fixed,
-};
+use super::areas::Bounds;
 
 const BTREE_BASE_BYTES: usize = 128;
 const BTREE_BYTES_PER_CELL: usize = 32;

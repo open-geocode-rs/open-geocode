@@ -15,7 +15,7 @@ use crate::{
         report::BuilderReport,
         resume::{self, FORMAT_VERSION, Leftover},
     },
-    pack::Reader,
+    pack::{self, Reader},
     search::{AddressGeocodeOptions, TextSearcher},
     test_support::TempDir,
 };
@@ -1044,16 +1044,16 @@ fn a_resumed_build_reuses_the_atom_section_from_its_configured_scratch() {
     let found = resume::find(&pack).expect("find the checkpoint");
     assert_eq!(found.len(), 1);
     assert!(found[0].scratch.starts_with(&scratch));
-    let staged = fs::read(found[0].scratch.join(runtime::STAGED)).expect("read staged atoms");
+    let staged = fs::read(found[0].scratch.join(pack::areas::STAGED)).expect("read staged atoms");
 
     let report = build_osm_pack(&options).expect("resume the build");
     let reader = Reader::open(pack).expect("open the resumed Pack");
     let atoms = reader
         .container()
-        .raw_section(runtime::SECTION)
+        .raw_section(pack::areas::SECTION)
         .expect("read published atoms");
     assert_eq!(atoms.as_slice(), staged);
-    let traffic = &report.scratch.spills[runtime::STAGED_LABEL];
+    let traffic = &report.scratch.spills[pack::areas::STAGED_LABEL];
     assert_eq!(traffic.peak_bytes, staged.len() as u64);
     assert_eq!(traffic.live_bytes, 0);
 }

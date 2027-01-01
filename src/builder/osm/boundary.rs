@@ -19,9 +19,13 @@ use crate::{
     country::CountryCode,
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
-    geo::{EARTH_RADIUS_M, point_lon_lat},
+    geo::{EARTH_RADIUS_M, fixed, point_lon_lat},
     memory::MemoryBudget,
-    pack::{RowIndex, enclosing::AreaTags},
+    pack::{
+        RowIndex,
+        areas::{AreasAndTowns, Writer},
+        enclosing::AreaTags,
+    },
     record::{
         ADMIN_LEVEL, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, Prominence,
         Record, SourceProvenance,
@@ -1058,8 +1062,8 @@ impl BoundaryIndex {
             let Shown { town, basis } = spot.town(None, &self.votes)?;
             Some((town.record_id(), basis))
         };
-        let named = super::areas::runtime::AreasAndTowns { areas, town };
-        super::areas::runtime::write(scratch, memory, forced, files, cache, named, check)
+        let writer = Writer::create(scratch, memory, forced, AreasAndTowns { areas, town })?;
+        files.write_section(cache, memory, forced, writer, check)
     }
 
     pub(super) fn census_codes(
@@ -1738,12 +1742,7 @@ fn repaired_ring(
     repairs: &mut Vec<String>,
 ) -> Option<LineString<f64>> {
     let original = vertices.len();
-    vertices.dedup_by_key(|vertex| {
-        [
-            super::containment::fixed(vertex.lon),
-            super::containment::fixed(vertex.lat),
-        ]
-    });
+    vertices.dedup_by_key(|vertex| [fixed(vertex.lon), fixed(vertex.lat)]);
     if vertices.len() != original {
         repairs.push("removed consecutive duplicate vertices".to_string());
     }
@@ -1754,7 +1753,7 @@ fn repaired_ring(
     let mut fixed_ring = ring
         .0
         .iter()
-        .map(|point| [point.x, point.y].map(super::containment::fixed))
+        .map(|point| [point.x, point.y].map(fixed))
         .collect::<Vec<_>>();
     if let Some(kept) = trim_retraced_segments(&fixed_ring) {
         repairs.push("removed retraced ring segments".to_string());

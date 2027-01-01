@@ -4,14 +4,15 @@ use rayon::prelude::*;
 use rstar::{AABB, RTree};
 use serde::Serialize;
 
-use crate::search::structured::cell;
+use crate::{search::structured::cell, util::random::SplitMix64};
 
 use super::{
-    super::super::containment::{EdgeHit, repaired_interior_point, sampled_edge, source_edges_at},
+    super::super::{
+        boundary::BoundaryCandidate,
+        containment::{EdgeHit, repaired_interior_point, sampled_edge, source_edges_at},
+    },
     Area, AtomBlock, block_of, degrees, fixed, outline_contains,
 };
-
-use crate::util::random::SplitMix64;
 
 type Sample = ([i32; 2], usize);
 
@@ -101,13 +102,13 @@ impl<'a> Verifier<'a> {
             .push((point, group));
     }
 
-    pub(super) fn check(&mut self, block: &AtomBlock) {
+    pub(super) fn check(&mut self, block: &AtomBlock<BoundaryCandidate>) {
         if let Some(samples) = self.pending.remove(&block.key) {
             self.observe(&samples, Some(block));
         }
     }
 
-    fn observe(&mut self, samples: &[Sample], block: Option<&AtomBlock>) {
+    fn observe(&mut self, samples: &[Sample], block: Option<&AtomBlock<BoundaryCandidate>>) {
         let local = samples
             .par_iter()
             .fold(Tallies::default, |mut tally, &(point, group)| {

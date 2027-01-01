@@ -1666,7 +1666,7 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
 
 fn area_evidence(
     contexts: &mut Contexts<'_>,
-    hits: &[crate::builder::osm::areas::runtime::Hit; PlaceLayer::ALL.len()],
+    hits: &[crate::pack::areas::Hit; PlaceLayer::ALL.len()],
 ) -> Result<BTreeMap<String, ReverseAreaEvidence>> {
     let mut evidence = BTreeMap::new();
     for (layer, hit) in PlaceLayer::ALL.into_iter().zip(hits) {

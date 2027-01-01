@@ -9,14 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, IoPathExt, Result},
+    geo::fixed,
     pinned,
     record::{PlaceLayer, chain::name_chain},
 };
 
-use super::{
-    super::{containment::fixed, locations::degrees},
-    FORMAT_VERSION, Index, read_atom_block,
-};
+use super::{super::locations::degrees, FORMAT_VERSION, Index, read_atom_block};
 
 #[derive(Deserialize)]
 struct Fixture {

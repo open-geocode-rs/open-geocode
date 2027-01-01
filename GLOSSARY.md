@@ -34,6 +34,11 @@ Any area of the Pack a record lies in, whether or not it holds a tier of the rec
 A Pack keeps them, smallest first, with the OSM `place`, `boundary` and `admin_level` tags of each.
 _Avoid_: parent, ancestor
 
+**Atom**:
+One piece of the map that lies inside the same areas everywhere, so one lookup gives every area that covers a point.
+A Pack keeps them in `areas/atoms`, and reverse geocoding reads them.
+_Avoid_: polygon
+
 **Hierarchy**:
 The list in a response of every area that covers the result's point, largest first, each with the tiers it holds, if any.
 A town mapped only as a point stands in it with its source stated.

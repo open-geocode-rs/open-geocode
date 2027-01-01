@@ -14,19 +14,33 @@ use crate::{
     util::codec::{get_i64, get_u8, get_u64, put_i64, put_u64},
 };
 
-use super::{super::boundary::BoundaryCandidate, geometry::Bounds};
-
+pub(crate) type Bounds = [i32; 4];
 type Point = [BigRational; 2];
 
-pub(super) const BLOCK_ROWS: u32 = 64;
-pub(super) const BLOCK_COLUMNS: u32 = 256;
+pub(crate) const BLOCK_ROWS: u32 = 64;
+pub(crate) const BLOCK_COLUMNS: u32 = 256;
+pub(crate) const FRAME_ROWS: u32 = 8;
+pub(crate) const FRAME_COLUMNS: u32 = 32;
+pub(crate) const CACHE_SHARDS: usize = 16;
 const MAX_DEPTH: u8 = 18;
 
-pub(in super::super) fn block_of(cell: u32) -> [u32; 2] {
+pub(crate) fn block_of(cell: u32) -> [u32; 2] {
     [(cell >> 16) / BLOCK_ROWS, (cell & 0xFFFF) / BLOCK_COLUMNS]
 }
 
-pub(super) fn quadrants([west, south, east, north]: Bounds) -> Option<[Bounds; 4]> {
+pub(crate) fn frame_key(cell: u32) -> [u32; 2] {
+    [(cell >> 16) / FRAME_ROWS, (cell & 0xffff) / FRAME_COLUMNS]
+}
+
+pub(crate) fn asset_key([row, column]: [u32; 2]) -> [u32; 2] {
+    block_of(((row * FRAME_ROWS) << 16) | (column * FRAME_COLUMNS))
+}
+
+pub(crate) fn shard([row, column]: [u32; 2]) -> usize {
+    (row ^ column) as usize % CACHE_SHARDS
+}
+
+pub(crate) fn quadrants([west, south, east, north]: Bounds) -> Option<[Bounds; 4]> {
     let mid = |lo, hi| i32::try_from((i64::from(lo) + i64::from(hi)).div_euclid(2)).ok();
     let x = mid(west, east)?;
     let y = mid(south, north)?;
@@ -43,7 +57,7 @@ fn quarters([west, south, east, north]: Bounds, [x, y]: [i32; 2]) -> [Bounds; 4]
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CoordinateUse {
+pub(crate) enum CoordinateUse {
     Exact,
     Crossing,
     Distance,
@@ -163,7 +177,7 @@ impl CoordinateUse {
 }
 
 #[derive(Clone)]
-pub(super) struct Edge {
+pub(crate) struct Edge {
     points: Option<Box<Coordinates>>,
     left: u32,
     right: u32,
@@ -173,7 +187,7 @@ pub(super) struct Edge {
 }
 
 #[derive(Clone)]
-pub(super) enum Cell {
+pub(crate) enum Cell {
     Interior(u32),
     Border {
         east: Vec<(i32, u32)>,
@@ -185,15 +199,15 @@ pub(super) enum Cell {
     },
 }
 
-pub(super) struct Span {
-    pub(super) first: u32,
-    pub(super) last: u32,
-    pub(super) cell: Cell,
+pub(crate) struct Span {
+    pub(crate) first: u32,
+    pub(crate) last: u32,
+    pub(crate) cell: Cell,
 }
 
-pub(super) struct Atom {
-    pub(super) id: u32,
-    pub(super) chain: u32,
+pub(crate) struct Atom {
+    pub(crate) id: u32,
+    pub(crate) chain: u32,
 }
 
 enum Located {
@@ -201,31 +215,31 @@ enum Located {
     Touching(BTreeSet<u32>),
 }
 
-pub(crate) struct AtomBlock<A = BoundaryCandidate> {
-    pub(super) key: [u32; 2],
-    pub(super) areas: Vec<A>,
-    pub(super) chains: Vec<Vec<u32>>,
-    pub(super) atoms: Vec<Atom>,
-    pub(super) vertices: Vec<([i32; 2], u32)>,
-    pub(super) edges: Vec<Edge>,
-    pub(super) cells: Vec<Span>,
+pub(crate) struct AtomBlock<A> {
+    pub(crate) key: [u32; 2],
+    pub(crate) areas: Vec<A>,
+    pub(crate) chains: Vec<Vec<u32>>,
+    pub(crate) atoms: Vec<Atom>,
+    pub(crate) vertices: Vec<([i32; 2], u32)>,
+    pub(crate) edges: Vec<Edge>,
+    pub(crate) cells: Vec<Span>,
 }
 
 impl<A> AtomBlock<A> {
-    pub(in super::super) fn key(&self) -> [u32; 2] {
+    pub(crate) fn key(&self) -> [u32; 2] {
         self.key
     }
 
-    pub(in super::super) fn areas(&self) -> &[A] {
+    pub(crate) fn areas(&self) -> &[A] {
         &self.areas
     }
 
-    pub(in super::super) fn containing_areas(&self, lon_e7: i32, lat_e7: i32) -> Option<Vec<&A>> {
+    pub(crate) fn containing_areas(&self, lon_e7: i32, lat_e7: i32) -> Option<Vec<&A>> {
         self.containing_area_ids(lon_e7, lat_e7)
             .map(|ids| ids.iter().map(|&area| &self.areas[area as usize]).collect())
     }
 
-    pub(super) fn containing_area_ids(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
+    pub(crate) fn containing_area_ids(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
         let chains = self.containing_chains(lon_e7, lat_e7)?;
         Some(match chains {
             Cow::Borrowed(chains) => self.area_ids_of(chains),
@@ -233,7 +247,7 @@ impl<A> AtomBlock<A> {
         })
     }
 
-    pub(super) fn area_ids_of(&self, chains: &[u32]) -> Cow<'_, [u32]> {
+    pub(crate) fn area_ids_of(&self, chains: &[u32]) -> Cow<'_, [u32]> {
         match chains {
             [] => Cow::Borrowed(&[]),
             [chain] => Cow::Borrowed(&self.chains[*chain as usize]),
@@ -245,7 +259,7 @@ impl<A> AtomBlock<A> {
         }
     }
 
-    pub(super) fn containing_chains(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
+    pub(crate) fn containing_chains(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
         if !(-1_800_000_000..=1_800_000_000).contains(&lon_e7)
             || !(-900_000_000..=900_000_000).contains(&lat_e7)
         {
@@ -280,7 +294,7 @@ impl<A> AtomBlock<A> {
         )
     }
 
-    pub(in super::super) fn areas_in_cell(&self, key: u32) -> Option<Vec<&A>> {
+    pub(crate) fn areas_in_cell(&self, key: u32) -> Option<Vec<&A>> {
         if block_of(key) != self.key {
             return None;
         }
@@ -307,7 +321,7 @@ impl<A> AtomBlock<A> {
         )
     }
 
-    pub(super) fn edges(
+    pub(crate) fn edges(
         &self,
         key: u32,
         mut visit: impl FnMut(&Edge, Bounds, usize, usize),
@@ -323,7 +337,7 @@ impl<A> AtomBlock<A> {
         })
     }
 
-    pub(super) fn edge_chains(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
+    pub(crate) fn edge_chains(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
         let chain = |atom: u32| self.atoms[atom as usize].chain;
         self.edges.iter().map(move |edge| {
             let (left, right) = (chain(edge.left), chain(edge.right));
@@ -336,7 +350,7 @@ impl<A> AtomBlock<A> {
         self.cells.get(at).filter(|span| key >= span.first)
     }
 
-    pub(super) fn cell_areas(&self) -> impl Iterator<Item = ([u32; 2], BTreeSet<u32>)> + '_ {
+    pub(crate) fn cell_areas(&self) -> impl Iterator<Item = ([u32; 2], BTreeSet<u32>)> + '_ {
         self.cells.iter().map(|span| {
             let mut atoms = BTreeSet::new();
             span.cell.atoms(&self.edges, &mut atoms);
@@ -354,7 +368,7 @@ impl<A> AtomBlock<A> {
             .collect()
     }
 
-    pub(super) fn encode_geometry(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(crate) fn encode_geometry(&self, out: &mut Vec<u8>) -> Result<()> {
         for side in self.key {
             put_u64(out, u64::from(side));
         }
@@ -397,7 +411,7 @@ impl<A> AtomBlock<A> {
         Ok(())
     }
 
-    pub(super) fn decode_geometry(
+    pub(crate) fn decode_geometry(
         mut input: &[u8],
         areas: Vec<A>,
         coordinates: CoordinateUse,
@@ -557,27 +571,8 @@ impl FrameEdges {
     }
 }
 
-impl AtomBlock {
-    pub(super) fn encode_rows(&self, out: &mut Vec<u8>) -> u64 {
-        put_u64(out, self.areas.len() as u64);
-        let start = out.len();
-        for area in &self.areas {
-            area.encode_atom_row(out);
-        }
-        (out.len() - start) as u64
-    }
-
-    pub(super) fn decode_rows(mut input: &[u8]) -> Result<Vec<BoundaryCandidate>> {
-        let areas = decode_list(&mut input, BoundaryCandidate::decode_atom_row)?;
-        if !input.is_empty() {
-            return Err(Error::Decode("trailing atom area rows"));
-        }
-        Ok(areas)
-    }
-}
-
 impl<A> AtomBlock<A> {
-    pub(super) fn join_frames(areas: Vec<A>, frames: Vec<AtomBlock<()>>) -> Result<Self> {
+    pub(crate) fn join_frames(areas: Vec<A>, frames: Vec<AtomBlock<()>>) -> Result<Self> {
         let key = frames
             .first()
             .ok_or(Error::Decode("atom block has no frames"))?
@@ -641,14 +636,14 @@ impl<A> AtomBlock<A> {
     }
 }
 
-impl AtomBlock {
-    pub(super) fn split_frames(&self) -> Result<BTreeMap<[u32; 2], AtomBlock<()>>> {
-        const COLUMNS: u32 = super::frame::FRAME_COLUMNS;
+impl<A> AtomBlock<A> {
+    pub(crate) fn split_frames(&self) -> Result<BTreeMap<[u32; 2], AtomBlock<()>>> {
+        const COLUMNS: u32 = FRAME_COLUMNS;
         let mut groups: BTreeMap<_, FrameParts<'_>> = BTreeMap::new();
         for span in &self.cells {
             let mut first = span.first;
             while first <= span.last {
-                let key = super::frame::frame_key(first);
+                let key = frame_key(first);
                 let last = (((first / COLUMNS) + 1) * COLUMNS - 1).min(span.last);
                 groups
                     .entry(key)
@@ -659,7 +654,7 @@ impl AtomBlock {
             }
         }
         for &(point, chain) in &self.vertices {
-            let key = super::frame::frame_key(cell(point[0], point[1]));
+            let key = frame_key(cell(point[0], point[1]));
             groups.entry(key).or_default().vertices.push((point, chain));
         }
         groups
@@ -738,7 +733,7 @@ impl AtomBlock {
         })
     }
 
-    pub(super) fn resolve_atoms(
+    pub(crate) fn resolve_atoms(
         &mut self,
         mut global: impl FnMut(u32) -> Result<u32>,
     ) -> Result<()> {
@@ -774,7 +769,7 @@ impl AtomBlock {
 }
 
 impl Edge {
-    pub(super) fn coordinate_bytes(&self) -> usize {
+    pub(crate) fn coordinate_bytes(&self) -> usize {
         match self.points.as_deref() {
             Some(Coordinates::Exact(_)) => {
                 std::mem::size_of::<Coordinates>()
@@ -786,7 +781,7 @@ impl Edge {
         }
     }
 
-    pub(super) fn distance_in_leaf(&self, bounds: Bounds) -> Option<[[f64; 2]; 2]> {
+    pub(crate) fn distance_in_leaf(&self, bounds: Bounds) -> Option<[[f64; 2]; 2]> {
         match self.points.as_deref() {
             Some(Coordinates::Distance(points)) => points.clip(self.line, bounds),
             _ => None,
@@ -849,7 +844,7 @@ impl Edge {
         Self::rational(points, left, right, coordinates)
     }
 
-    pub(super) fn new(points: [Point; 2], left: u32, right: u32) -> Result<Self> {
+    pub(crate) fn new(points: [Point; 2], left: u32, right: u32) -> Result<Self> {
         let integer_point = |point: &Point| {
             let [x, y] = point;
             if x.is_integer() && y.is_integer() {
@@ -1264,7 +1259,7 @@ impl Cell {
     }
 }
 
-fn decode_list<T>(
+pub(crate) fn decode_list<T>(
     input: &mut &[u8],
     mut decode: impl FnMut(&mut &[u8]) -> Result<T>,
 ) -> Result<Vec<T>> {
@@ -1293,7 +1288,7 @@ fn frame_base(existing: usize, incoming: usize, message: &'static str) -> Result
     Ok(existing)
 }
 
-pub(super) fn number(input: &mut &[u8]) -> Result<u32> {
+pub(crate) fn number(input: &mut &[u8]) -> Result<u32> {
     u32::try_from(get_u64(input)?).map_err(|_| Error::Decode("atom number is out of range"))
 }
 
@@ -1411,4 +1406,42 @@ fn wide(input: &mut &[u8]) -> Result<u128> {
         }
     }
     Err(Error::Decode("atom coordinate integer is truncated"))
+}
+
+pub(crate) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
+    fn cell_bytes(cell: &Cell) -> usize {
+        match cell {
+            Cell::Interior(_) => 0,
+            Cell::Split { children, .. } => {
+                std::mem::size_of_val(children.as_ref())
+                    + children.iter().map(cell_bytes).sum::<usize>()
+            }
+            Cell::Border { east, edges } => {
+                east.capacity() * std::mem::size_of::<(i32, u32)>()
+                    + edges.capacity() * std::mem::size_of::<u32>()
+            }
+        }
+    }
+    std::mem::size_of::<AtomBlock<A>>()
+        + block.areas.capacity() * std::mem::size_of::<A>()
+        + block.chains.capacity() * std::mem::size_of::<Vec<u32>>()
+        + block
+            .chains
+            .iter()
+            .map(|chain| chain.capacity() * std::mem::size_of::<u32>())
+            .sum::<usize>()
+        + block.atoms.capacity() * std::mem::size_of::<Atom>()
+        + block.vertices.capacity() * std::mem::size_of::<([i32; 2], u32)>()
+        + block.edges.capacity() * std::mem::size_of::<Edge>()
+        + block
+            .edges
+            .iter()
+            .map(Edge::coordinate_bytes)
+            .sum::<usize>()
+        + block.cells.capacity() * std::mem::size_of::<Span>()
+        + block
+            .cells
+            .iter()
+            .map(|span| cell_bytes(&span.cell))
+            .sum::<usize>()
 }

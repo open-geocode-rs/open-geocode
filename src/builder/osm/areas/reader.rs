@@ -14,20 +14,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, IoPathExt, Result},
-    memory::{MemoryBudget, Reservation},
+    extsort::ScratchFile,
+    geo::fixed,
+    memory::{MemoryBudget, Reservation, reserve},
+    pack::{
+        RowIndex,
+        areas::{
+            AtomTown, Frame, Writer,
+            block::{
+                AtomBlock, CACHE_SHARDS, CoordinateUse, asset_key, block_of, frame_key,
+                geometry_bytes, shard,
+            },
+        },
+    },
     pinned,
     search::structured::cell,
 };
 
-use super::{
-    super::{boundary::BoundaryCandidate, containment::fixed},
-    AtomBlock, atom_block_key,
-    block::{Cell, CoordinateUse},
-    frame::{self, Frame},
-    reserve,
-};
+use super::{super::boundary::BoundaryCandidate, frame};
 
-pub(super) const CACHE_SHARDS: usize = 16;
 const MAX_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 3 * std::mem::size_of::<([u32; 2], CachedGeometry, usize)>();
 
@@ -130,24 +135,23 @@ impl AtomFiles {
             check()?;
             let (working, compressed) = block.read_admitted(cache, budget, forced)?;
             let (rows, frames) = frame::open(&compressed, block.decoded_bytes)?;
-            let key = frame::asset_key(frames[0].key);
+            let key = asset_key(frames[0].key);
             let row_count =
                 u32::try_from(rows.len()).map_err(|_| Error::Decode("too many atom area rows"))?;
             let size = &mut cache_sizes[shard(key)];
             let packed = frames
                 .iter()
                 .map(|frame| {
-                    if frame::asset_key(frame.key) != key {
+                    if asset_key(frame.key) != key {
                         return Err(Error::Decode("mixed coarse keys in atom block"));
                     }
                     let shape = decode(frame, row_count)?;
                     if shape.cells.iter().any(|span| {
-                        frame::frame_key(span.first) != frame.key
-                            || frame::frame_key(span.last) != frame.key
+                        frame_key(span.first) != frame.key || frame_key(span.last) != frame.key
                     }) || shape
                         .vertices
                         .iter()
-                        .any(|&([lon, lat], _)| frame::frame_key(cell(lon, lat)) != frame.key)
+                        .any(|&([lon, lat], _)| frame_key(cell(lon, lat)) != frame.key)
                     {
                         return Err(Error::Decode("atom geometry lies outside its frame"));
                     }
@@ -220,6 +224,28 @@ impl AtomFiles {
             }));
         }
         Ok((AtomIndex { blocks, cache }, memory))
+    }
+
+    pub(in super::super) fn write_section(
+        &self,
+        cache: &Path,
+        memory: &Arc<MemoryBudget>,
+        forced: bool,
+        mut writer: Writer<impl Fn(&[RowIndex]) -> AtomTown + Sync>,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<ScratchFile> {
+        for source in &self.blocks {
+            check()?;
+            let (mut working, bytes) = source.read_admitted(cache, memory, forced)?;
+            let (rows, mut frames) = frame::open(&bytes, source.decoded_bytes)?;
+            frames.retain(|entry| self.footprint_frames.contains(&entry.key));
+            if frames.is_empty() {
+                continue;
+            }
+            let rows = rows.iter().map(BoundaryCandidate::atom_source);
+            writer.block(&mut working, rows, frames)?;
+        }
+        writer.finish()
     }
 }
 
@@ -348,10 +374,6 @@ impl Decoded {
     }
 }
 
-pub(super) fn shard([row, column]: [u32; 2]) -> usize {
-    (row ^ column) as usize % CACHE_SHARDS
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in super::super) struct CacheOrder {
     pub(in super::super) shard: usize,
@@ -361,11 +383,11 @@ pub(in super::super) struct CacheOrder {
 
 impl CacheOrder {
     fn for_cell(cell: u32) -> Self {
-        let block = atom_block_key(cell);
+        let block = block_of(cell);
         Self {
             shard: shard(block),
             block,
-            frame: frame::frame_key(cell),
+            frame: frame_key(cell),
         }
     }
 }
@@ -472,42 +494,4 @@ impl<A> AtomIndex<A> {
             },
         ))
     }
-}
-
-pub(super) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
-    fn cell_bytes(cell: &Cell) -> usize {
-        match cell {
-            Cell::Interior(_) => 0,
-            Cell::Split { children, .. } => {
-                std::mem::size_of_val(children.as_ref())
-                    + children.iter().map(cell_bytes).sum::<usize>()
-            }
-            Cell::Border { east, edges } => {
-                east.capacity() * std::mem::size_of::<(i32, u32)>()
-                    + edges.capacity() * std::mem::size_of::<u32>()
-            }
-        }
-    }
-    std::mem::size_of::<AtomBlock<A>>()
-        + block.areas.capacity() * std::mem::size_of::<A>()
-        + block.chains.capacity() * std::mem::size_of::<Vec<u32>>()
-        + block
-            .chains
-            .iter()
-            .map(|chain| chain.capacity() * std::mem::size_of::<u32>())
-            .sum::<usize>()
-        + block.atoms.capacity() * std::mem::size_of::<super::block::Atom>()
-        + block.vertices.capacity() * std::mem::size_of::<([i32; 2], u32)>()
-        + block.edges.capacity() * std::mem::size_of::<super::block::Edge>()
-        + block
-            .edges
-            .iter()
-            .map(super::block::Edge::coordinate_bytes)
-            .sum::<usize>()
-        + block.cells.capacity() * std::mem::size_of::<super::block::Span>()
-        + block
-            .cells
-            .iter()
-            .map(|span| cell_bytes(&span.cell))
-            .sum::<usize>()
 }

@@ -13,6 +13,10 @@ use rstar::{AABB, RTree, RTreeObject};
 use crate::{
     error::{Error, Result},
     extsort::{Scratch, Spill, Spool},
+    geo::fixed,
+    pack::areas::block::{
+        Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Bounds, Cell, Edge, Span, block_of, quadrants,
+    },
     search::structured::{cell, cell_box},
     util::codec::{get_bytes, put_bytes},
 };
@@ -20,13 +24,11 @@ use crate::{
 use super::{
     super::{
         boundary::BoundaryCandidate,
-        containment::{EdgeHit, Shapes, fixed, fixed_edges_between, outline_contains},
+        containment::{EdgeHit, Shapes, fixed_edges_between, outline_contains},
         locations::degrees,
     },
-    atom_block_key as block_of,
-    block::{Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Cell, Edge, Span, quadrants},
     faces::{self, Faces, Seam, Unions},
-    geometry::{Bounds, Piece, Point, Segment, corner, cross, integer, midpoint, node},
+    geometry::{Piece, Point, Segment, corner, cross, integer, midpoint, node},
     scalar::Scalar,
 };
 
@@ -83,7 +85,7 @@ pub(super) fn blocks(
     shapes: &Shapes,
     scratch: &Arc<Scratch>,
     verify_points: u64,
-    mut emit: impl FnMut(AtomBlock, Counts) -> Result<AtomBlock>,
+    mut emit: impl FnMut(AtomBlock<BoundaryCandidate>, Counts) -> Result<AtomBlock<BoundaryCandidate>>,
 ) -> Result<Totals> {
     let areas = candidates
         .iter()
@@ -488,7 +490,7 @@ fn assemble(
     spans: Vec<RowSpan>,
     candidates: &[BoundaryCandidate],
     global: &mut Topology,
-) -> Result<AtomBlock> {
+) -> Result<AtomBlock<BoundaryCandidate>> {
     let mut assembly = Assembly::default();
     let mut cells = Vec::with_capacity(spans.len());
     for span in spans {

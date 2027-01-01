@@ -4,26 +4,17 @@ use rayon::prelude::*;
 
 use crate::{
     error::{Error, Result},
+    pack::areas::{
+        Frame,
+        block::{AtomBlock, CoordinateUse, asset_key, decode_list, frame_key, number},
+    },
     util::codec::{get_u64, put_u64},
 };
 
-use super::{
-    super::footprint::Footprint,
-    block::{AtomBlock, CoordinateUse, block_of, number},
-};
+use super::super::{boundary::BoundaryCandidate, footprint::Footprint};
 
 const MAGIC: &[u8] = b"OGATOMS3";
-pub(super) const FRAME_ROWS: u32 = 8;
-pub(super) const FRAME_COLUMNS: u32 = 32;
 const LEVEL: i32 = 19;
-
-pub(super) fn frame_key(cell: u32) -> [u32; 2] {
-    [(cell >> 16) / FRAME_ROWS, (cell & 0xffff) / FRAME_COLUMNS]
-}
-
-pub(super) fn asset_key([row, column]: [u32; 2]) -> [u32; 2] {
-    block_of(((row * FRAME_ROWS) << 16) | (column * FRAME_COLUMNS))
-}
 
 pub(super) fn footprint_frames(footprints: &[Footprint]) -> BTreeSet<[u32; 2]> {
     footprints
@@ -33,10 +24,21 @@ pub(super) fn footprint_frames(footprints: &[Footprint]) -> BTreeSet<[u32; 2]> {
         .collect()
 }
 
-pub(super) struct Frame<'a> {
-    pub(super) key: [u32; 2],
-    pub(super) decoded: usize,
-    pub(super) bytes: &'a [u8],
+fn encode_rows(block: &AtomBlock<BoundaryCandidate>, out: &mut Vec<u8>) -> u64 {
+    put_u64(out, block.areas.len() as u64);
+    let start = out.len();
+    for area in &block.areas {
+        area.encode_atom_row(out);
+    }
+    (out.len() - start) as u64
+}
+
+fn decode_rows(mut input: &[u8]) -> Result<Vec<BoundaryCandidate>> {
+    let areas = decode_list(&mut input, BoundaryCandidate::decode_atom_row)?;
+    if !input.is_empty() {
+        return Err(Error::Decode("trailing atom area rows"));
+    }
+    Ok(areas)
 }
 
 fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
@@ -64,16 +66,16 @@ pub(super) fn decode_frame(bytes: &[u8], decoded: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) fn stage(block: &AtomBlock, out: &mut Vec<u8>) -> Result<()> {
+pub(super) fn stage(block: &AtomBlock<BoundaryCandidate>, out: &mut Vec<u8>) -> Result<()> {
     let mut rows = Vec::new();
-    block.encode_rows(&mut rows);
+    encode_rows(block, &mut rows);
     put_u64(out, rows.len() as u64);
     out.extend_from_slice(&rows);
     block.encode_geometry(out)
 }
 
-pub(super) fn unstage(mut bytes: &[u8]) -> Result<AtomBlock> {
-    let rows = AtomBlock::decode_rows(field(&mut bytes)?)?;
+pub(super) fn unstage(mut bytes: &[u8]) -> Result<AtomBlock<BoundaryCandidate>> {
+    let rows = decode_rows(field(&mut bytes)?)?;
     AtomBlock::decode_geometry(bytes, rows, CoordinateUse::Exact)
 }
 
@@ -84,9 +86,9 @@ pub(super) struct Asset {
     pub(super) stored_edges: usize,
 }
 
-pub(super) fn encode(block: &AtomBlock) -> Result<Asset> {
+pub(super) fn encode(block: &AtomBlock<BoundaryCandidate>) -> Result<Asset> {
     let mut rows = Vec::new();
-    let area_row_bytes = block.encode_rows(&mut rows);
+    let area_row_bytes = encode_rows(block, &mut rows);
     let compress = |raw: &[u8], level| {
         zstd::bulk::compress(raw, level).map_err(|_| Error::Decode("could not compress atom frame"))
     };
@@ -161,11 +163,11 @@ pub(super) fn open(
     if !input.is_empty() || total != decoded || frames.windows(2).any(|p| p[0].key >= p[1].key) {
         return Err(Error::Decode("invalid atom block length or frame order"));
     }
-    let rows = AtomBlock::decode_rows(&decode_frame(rows_packed, rows_bytes)?)?;
+    let rows = decode_rows(&decode_frame(rows_packed, rows_bytes)?)?;
     Ok((rows, frames))
 }
 
-pub(super) fn decode(bytes: &[u8], decoded: u64) -> Result<AtomBlock> {
+pub(super) fn decode(bytes: &[u8], decoded: u64) -> Result<AtomBlock<BoundaryCandidate>> {
     let (rows, frames) = open(bytes, decoded)?;
     decode_geometry(rows, &frames, CoordinateUse::Crossing)
 }

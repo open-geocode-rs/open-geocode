@@ -21,7 +21,7 @@ use crate::{
     builder::osm::containment,
     country::CountryCode,
     error::{Error, Result},
-    geo::haversine_m,
+    geo::{fixed, haversine_m},
     licences,
     memory::{MemoryBudget, Reservation},
     record::{
@@ -444,7 +444,7 @@ pub(in crate::builder) fn encode_cutline(polygon: &Value) -> Option<([f64; 4], V
                 bounds[2].max(lon),
                 bounds[3].max(lat),
             ];
-            vertices.push([containment::fixed(lon), containment::fixed(lat)]);
+            vertices.push([fixed(lon), fixed(lat)]);
         }
         if ring.len() < 4 || vertices.get(start) != vertices.last() {
             return None;
