@@ -1,5 +1,52 @@
 # Changelog
 
+## [2.0.0](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.1...v2.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **search:** the score property and the geocode_score column are gone.
+
+### Features
+
+* **api:** lang names an address's street in the asked language ([#311](https://github.com/open-geocode-rs/open-geocode/issues/311)) ([2920528](https://github.com/open-geocode-rs/open-geocode/commit/292052858cdd16ef4e83a75dcad6a0ec94efcafd))
+* **areas:** a result lists every area around it, and names its town from one ordered chain ([#312](https://github.com/open-geocode-rs/open-geocode/issues/312)) ([2509be2](https://github.com/open-geocode-rs/open-geocode/commit/2509be290ecc8e1e12648ac8f960416770a3ae4f))
+* **bench:** grade reverse administrative context by tier ([#269](https://github.com/open-geocode-rs/open-geocode/issues/269)) ([124b73a](https://github.com/open-geocode-rs/open-geocode/commit/124b73ab7636e66c70a5f30bf3fbfb56447f4996))
+* **build:** produce a shared admin areas asset ([#271](https://github.com/open-geocode-rs/open-geocode/issues/271)) ([be53f99](https://github.com/open-geocode-rs/open-geocode/commit/be53f9929666731421a32ddfafef6c835341eed1))
+* **cli:** open-geocode --version prints the version ([#286](https://github.com/open-geocode-rs/open-geocode/issues/286)) ([3e59baf](https://github.com/open-geocode-rs/open-geocode/commit/3e59baf14945801412bb841bff78517a1c855be4))
+* **search:** judge every answer by the places a query states, and drop the score ([#288](https://github.com/open-geocode-rs/open-geocode/issues/288)) ([d8af9e0](https://github.com/open-geocode-rs/open-geocode/commit/d8af9e05122542d236b4debfc5ba6fb33038d385))
+* **search:** offer kinds of place and chains as searches to pick ([#317](https://github.com/open-geocode-rs/open-geocode/issues/317)) ([335842a](https://github.com/open-geocode-rs/open-geocode/commit/335842a3d9d682f9e5c04ee889e4fc3452ff0ec9))
+* **search:** say where a place without an address stands ([#318](https://github.com/open-geocode-rs/open-geocode/issues/318)) ([8ac49fe](https://github.com/open-geocode-rs/open-geocode/commit/8ac49fe163e3537164850ffc4ea477667d8c20ac))
+* **serve:** answer a repeated lookup from its ETag ([#325](https://github.com/open-geocode-rs/open-geocode/issues/325)) ([03bb47b](https://github.com/open-geocode-rs/open-geocode/commit/03bb47bf0f3cddd08bb90ba8256ddcad1543e0d3))
+* **serve:** let web pages on named origins call the API ([#324](https://github.com/open-geocode-rs/open-geocode/issues/324)) ([cb0cc6d](https://github.com/open-geocode-rs/open-geocode/commit/cb0cc6d0173c12228602982cb89fde49b29757d0))
+
+
+### Bug Fixes
+
+* **autocomplete:** what a text names in full comes first, and one wrong first letter is forgiven ([#316](https://github.com/open-geocode-rs/open-geocode/issues/316)) ([1d8c441](https://github.com/open-geocode-rs/open-geocode/commit/1d8c441cb86dc6b102c8f61ebf6c5a1aa234c365))
+* **bench:** reading the CPU counters no longer allocates gigabytes ([#256](https://github.com/open-geocode-rs/open-geocode/issues/256)) ([9715052](https://github.com/open-geocode-rs/open-geocode/commit/9715052877bf64dab05d0c779dfeb0916ac2c0bf)), closes [#253](https://github.com/open-geocode-rs/open-geocode/issues/253)
+* **build:** keep cut areas in regional Packs ([#272](https://github.com/open-geocode-rs/open-geocode/issues/272)) ([3ee8347](https://github.com/open-geocode-rs/open-geocode/commit/3ee8347c8c01276cc2cc4e6d56b169bcf867ba57))
+* **build:** keep every OpenAddresses row inside the areas a build covers ([#281](https://github.com/open-geocode-rs/open-geocode/issues/281)) ([96fbe47](https://github.com/open-geocode-rs/open-geocode/commit/96fbe47a94d6c562d4110b0e376a8990746fcb87))
+* **build:** og states the Rust version it compiles on ([#303](https://github.com/open-geocode-rs/open-geocode/issues/303)) ([2584e59](https://github.com/open-geocode-rs/open-geocode/commit/2584e5939db18b93c7f1cda129568ec37ad1cc1a))
+* **build:** reserve tiers for deeper admin levels ([#270](https://github.com/open-geocode-rs/open-geocode/issues/270)) ([74ea421](https://github.com/open-geocode-rs/open-geocode/commit/74ea421e3efcc59c12adabf703bb3a4378449091))
+* **deps:** update serde_json to 1.0.157 ([#275](https://github.com/open-geocode-rs/open-geocode/issues/275)) ([a5b089d](https://github.com/open-geocode-rs/open-geocode/commit/a5b089d3a410253345b67ddf90847dc5d005f559))
+* **docker:** send the whole catalog to the image build ([#283](https://github.com/open-geocode-rs/open-geocode/issues/283)) ([c139bf4](https://github.com/open-geocode-rs/open-geocode/commit/c139bf43f715a45692b0b36f8391f7dedd97994e))
+* **reverse:** use areas that contain the query point ([#273](https://github.com/open-geocode-rs/open-geocode/issues/273)) ([c067b80](https://github.com/open-geocode-rs/open-geocode/commit/c067b80195d02bb08dcf0b0bf605eaebc0cb662a))
+* **search:** a house number written after a word, like "бл. 47", finds the building that states it ([#310](https://github.com/open-geocode-rs/open-geocode/issues/310)) ([2a306d3](https://github.com/open-geocode-rs/open-geocode/commit/2a306d3928672c124b8a105c014ba7dd88432b98)), closes [#300](https://github.com/open-geocode-rs/open-geocode/issues/300)
+* **search:** a street type abbreviated with a hyphen finds its street ([#309](https://github.com/open-geocode-rs/open-geocode/issues/309)) ([ee25a91](https://github.com/open-geocode-rs/open-geocode/commit/ee25a91eebc9d2bbb696fd4d8eb7ad1c2fe287e7)), closes [#195](https://github.com/open-geocode-rs/open-geocode/issues/195)
+* **search:** a street's postcode and town place it in any order ([#266](https://github.com/open-geocode-rs/open-geocode/issues/266)) ([92d45f6](https://github.com/open-geocode-rs/open-geocode/commit/92d45f6da3615279f724f1bd2776ad6ddf013892))
+* **search:** a territory is found under its own country code and its country's ([#323](https://github.com/open-geocode-rs/open-geocode/issues/323)) ([306b7aa](https://github.com/open-geocode-rs/open-geocode/commit/306b7aa74a395d1339cfd6c8034066ab3f6c618f))
+* **search:** file a country record under its own country code ([#319](https://github.com/open-geocode-rs/open-geocode/issues/319)) ([7b258dc](https://github.com/open-geocode-rs/open-geocode/commit/7b258dcdaf2f8f25db8c661d686ed6ca61558047))
+
+
+### Performance Improvements
+
+* **areas:** the areas build computes its overlay in 128 bits ([#308](https://github.com/open-geocode-rs/open-geocode/issues/308)) ([6cc1984](https://github.com/open-geocode-rs/open-geocode/commit/6cc19844ff739283363e2a8caf0c97f652b63624))
+* **build:** a build uses every core and Census data takes a third of the space ([#314](https://github.com/open-geocode-rs/open-geocode/issues/314)) ([9aa6760](https://github.com/open-geocode-rs/open-geocode/commit/9aa6760e5e60a82cd97af72f422543d23ad60175))
+* **build:** speed up Pack builds and bound memory ([#274](https://github.com/open-geocode-rs/open-geocode/issues/274)) ([5e246cd](https://github.com/open-geocode-rs/open-geocode/commit/5e246cd75b98ed1fed255c866efa8ac9425f0174))
+* **search:** answer autocomplete and forward lookups several times faster ([#282](https://github.com/open-geocode-rs/open-geocode/issues/282)) ([3db2850](https://github.com/open-geocode-rs/open-geocode/commit/3db28505a41c9d293873ecc0db3d5b4295d27c9c))
+* **search:** remember names and records between lookups ([#315](https://github.com/open-geocode-rs/open-geocode/issues/315)) ([78ef00f](https://github.com/open-geocode-rs/open-geocode/commit/78ef00f21bd9e2fe913e47859ea206a4c50d2914))
+
 ## [1.1.1](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.0...v1.1.1) (2026-12-03)
 
 
