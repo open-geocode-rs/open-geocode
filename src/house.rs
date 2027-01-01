@@ -3,9 +3,8 @@ use std::cmp::Reverse;
 use crate::{
     feature_properties::{Accuracy, Address},
     geo::haversine_m,
-    pack::Summary,
+    pack::{Summary, text_index::compact_postcode},
     record::Layer,
-    text_index::compact_postcode,
     util::fold::search_key,
 };
 

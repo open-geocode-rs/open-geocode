@@ -1,4 +1,4 @@
-use crate::{api::LonLat, util::geo::haversine_m};
+use crate::{api::LonLat, geo::haversine_m};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Malformed;

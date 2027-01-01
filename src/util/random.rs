@@ -10,6 +10,10 @@ impl SplitMix64 {
         value ^ (value >> 31)
     }
 
+    pub(crate) fn uniform(&mut self) -> f64 {
+        (self.next() >> 32) as f64 / 4_294_967_296.0
+    }
+
     pub(crate) fn below(&mut self, bound: usize) -> usize {
         ((u128::from(self.next()) * bound as u128) >> 64) as usize
     }

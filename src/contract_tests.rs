@@ -12,16 +12,16 @@ use tower::ServiceExt;
 use crate::geo::point_geometry;
 use crate::{
     batch,
-    confidence::{FEATURES, Model},
     http::server::AppState,
     pack::fixture::PackFixture,
-    record::context::{AdminContextTuple, RecordContext},
     record::{
         AddressComponents, AddressRecord, Contact, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, LocationPrecision, ObjectType, PlaceLayer,
         PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord,
+        context::{AdminContextTuple, RecordContext},
     },
     runtime::build_router,
+    search::confidence::{FEATURES, Model},
     test_support::{TempDir, assert_committed},
 };
 

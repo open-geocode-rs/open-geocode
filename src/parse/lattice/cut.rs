@@ -1,13 +1,11 @@
 use std::sync::OnceLock;
 
 use super::{
-    Tokens,
-    dictionary::{Dictionaries, Field},
+    PLACE_MARKERS, Tokens,
+    dictionary::{ADMIN_TYPES, Dictionaries, Field},
     dictionary_key, is_unspaced,
 };
 
-const MARKERS: &str = include_str!("data/glue_markers.txt");
-const ADMIN_TYPES: &str = include_str!("data/admin_types.txt");
 const MAX_NAME_CHARS: usize = 10;
 const MIN_NAME_CHARS: usize = 2;
 const NAME_FIELDS: [Field; 4] = [
@@ -28,7 +26,7 @@ fn markers() -> &'static Markers {
     static MARKERS_BY_KIND: OnceLock<Markers> = OnceLock::new();
     MARKERS_BY_KIND.get_or_init(|| {
         let mut markers = Markers::default();
-        let lines = MARKERS.lines().map(|line| (line, true)).chain(
+        let lines = PLACE_MARKERS.lines().map(|line| (line, true)).chain(
             ADMIN_TYPES
                 .lines()
                 .map(|line| (line.split('\t').next().unwrap_or(line), false)),

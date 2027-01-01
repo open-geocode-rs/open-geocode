@@ -107,7 +107,7 @@ mod tests {
     }
 
     fn copy(id: &'static str, accuracy: Accuracy, east: f64, address: Address) -> Copy {
-        let metres_per_degree = crate::util::geo::METRES_PER_DEGREE * 48.218_f64.to_radians().cos();
+        let metres_per_degree = crate::geo::METRES_PER_DEGREE * 48.218_f64.to_radians().cos();
         Copy {
             id,
             address: Address {

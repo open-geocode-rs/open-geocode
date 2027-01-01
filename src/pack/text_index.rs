@@ -28,17 +28,15 @@ use tantivy::{
 
 use crate::{
     container::{Bytes, Container},
-    context_postings,
     extsort::Scratch,
-    geo::quantize,
+    geo::{haversine_m, line_parts, quantize},
     memory::{MemoryBudget, Reservation},
-    pack::{Content, NewSection, RowIndex},
+    pack::{Content, NewSection, RowIndex, context_postings},
     record::{
         AddressComponents, AddressRecord, InterpolationAddressComponents, InterpolationRecord,
         Layer, PlaceRecord, PoiRecord, PostcodeRecord, Record, StreetRecord, place_rank,
     },
-    util::geo::haversine_m,
-    util::{fold::search_key, geo::line_parts, text::collapse_whitespace},
+    util::{fold::search_key, text::collapse_whitespace},
 };
 
 pub const TEXT_SECTION_PREFIX: &str = "text/";

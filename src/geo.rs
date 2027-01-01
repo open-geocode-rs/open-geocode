@@ -2,9 +2,10 @@ use geojson::{Geometry, GeometryValue, Position};
 
 use crate::error::{Error, Result};
 
-const COORDINATE_SCALE: f64 = 10_000_000.0;
+pub(crate) const COORDINATE_SCALE: f64 = 10_000_000.0;
 
 pub(crate) const METRES_PER_DEGREE: f64 = 111_320.0;
+pub(crate) const MIN_METRES_PER_DEGREE: f64 = 110_000.0;
 
 pub(crate) const EARTH_RADIUS_M: f64 = 6_371_008.8;
 

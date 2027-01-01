@@ -8,8 +8,8 @@ use super::{Api, Params, not_found, searchbox};
 use crate::{
     categories,
     compat::{Args, VendorError, native},
+    geo::METRES_PER_DEGREE,
     http::server::AppState,
-    util::geo::METRES_PER_DEGREE,
 };
 
 const MAX_LIMIT: usize = 25;

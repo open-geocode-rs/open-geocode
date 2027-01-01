@@ -5,10 +5,8 @@ use serde::Serialize;
 
 use crate::{
     builder::osm::areas::runtime,
-    pack::{self, ContextRecord, RowIndex},
-    record::{AddressRecord, Layer, Record},
-    record::{PlaceLayer, chain::Covering, labels},
-    spatial_index,
+    pack::{self, ContextRecord, RowIndex, spatial_index},
+    record::{AddressRecord, Layer, PlaceLayer, Record, chain::Covering, labels},
 };
 
 pub const DEFAULT_RADIUS_M: f64 = 30.0;
@@ -436,7 +434,8 @@ impl PackReverseGeocoder {
             let code = if country.len() == 2 {
                 Some(country)
             } else {
-                crate::iso::alpha2_of(country).or_else(|| crate::iso::alpha2_of_name(country))
+                crate::util::iso::alpha2_of(country)
+                    .or_else(|| crate::util::iso::alpha2_of_name(country))
             };
             code.is_some_and(|code| !code.eq_ignore_ascii_case("US"))
         }) {
@@ -1711,7 +1710,7 @@ pub(crate) mod atom_tests {
         let margin = evidence["locality"]["margin_m"]
             .as_f64()
             .expect("town margin");
-        let expected = crate::util::geo::haversine_m(0.0001, -0.001, 0.0, -0.001);
+        let expected = crate::geo::haversine_m(0.0001, -0.001, 0.0, -0.001);
         assert!(
             (margin - expected).abs() < 0.01,
             "{margin}m versus {expected}m"

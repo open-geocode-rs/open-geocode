@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::training::Report,
-    builder::{osm::LOCALITY_KEYS, plan::BuildPlan, progress::mib},
-    extsort::Traffic,
-    record::labels::osm_record_id,
-    record::{AddressRecord, LocationPrecision, ObjectType, PlaceLayer, PoiRecord},
+    builder::{osm::LOCALITY_KEYS, plan::BuildPlan, progress::mib, training::Report},
+    extsort::{SortStats, Traffic},
+    geo::point_lon_lat,
+    record::{
+        AddressRecord, LocationPrecision, ObjectType, PlaceLayer, PoiRecord, labels::osm_record_id,
+    },
     resources::Resources,
-    util::geo::point_lon_lat,
 };
 
 pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 26;
@@ -251,18 +251,12 @@ pub struct ScratchReport {
     pub peak_tracked_bytes: u64,
     pub peak_heap_bytes: u64,
     pub spilled_bytes: u64,
-    pub sorters: BTreeMap<String, SorterReport>,
+    pub sorters: BTreeMap<String, SortStats>,
     pub budget_bytes: Option<u64>,
     pub peak_live_bytes: u64,
     pub peak_owners: BTreeMap<String, u64>,
     pub zstd_level: i32,
     pub spills: BTreeMap<String, Traffic>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct SorterReport {
-    pub items: u64,
-    pub runs: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]

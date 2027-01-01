@@ -10,14 +10,13 @@ use crate::{
     container::Container,
     error::{BuildCancelled, Error, IoPathExt, Result},
     extsort::{ExternalSorter, Scratch, Spill},
-    ids,
     memory::MemoryBudget,
     pack::{
-        self, BuildStats, InGeneration, Manifest, Merging, NewSection, SealedPack, Writer, places,
+        self, BuildStats, InGeneration, Manifest, Merging, NewSection, SealedPack, Writer, ids,
+        places, records,
+        text_index::{MergedFiles, open_text_index},
     },
-    records,
     search::{famed, prefix_lists, structured},
-    text_index::{MergedFiles, open_text_index},
     util::ordered::map_in_order,
 };
 

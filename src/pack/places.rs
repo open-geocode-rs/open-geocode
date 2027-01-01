@@ -832,7 +832,7 @@ impl Reader {
                 }
                 let entry = self.entry(id)?;
                 let away = near.map_or(0, |[lon, lat]| {
-                    crate::util::geo::haversine_m(
+                    crate::geo::haversine_m(
                         f64::from(lon) / 1e7,
                         f64::from(lat) / 1e7,
                         f64::from(entry.point[0]) / 1e7,

@@ -184,11 +184,13 @@ fn sources(app: &App, live: bool) -> Vec<Span<'static>> {
     }
     let mut spans = vec![plain(format!("{osm} · OpenAddresses"))];
     if live {
-        spans.push(if open_geocode::openaddresses::token().is_some() {
-            span(format!("  up to {addresses}"), DIM)
-        } else {
-            span("  needs OA_TOKEN in .env or the environment", WARN)
-        });
+        spans.push(
+            if open_geocode::builder::addresses::openaddresses::token().is_some() {
+                span(format!("  up to {addresses}"), DIM)
+            } else {
+                span("  needs OA_TOKEN in .env or the environment", WARN)
+            },
+        );
         spans.push(span("    o remove", FAINT));
     }
     spans

@@ -75,6 +75,7 @@ use crate::{
     country::CountryCode,
     extsort::{Delta, ExternalSorter, Scratch, ScratchFile, Spill, Spool},
     feature_properties::Address,
+    geo::{box_around, line_geometry, line_parts, narrowest_box},
     licences::Licence,
     memory::{MAX_DERIVED_BUDGET_BYTES, MemoryBudget, Reservation},
     pack::RowIndex,
@@ -92,7 +93,6 @@ use crate::{
             put_bytes, put_front, put_i64, put_opt_str, put_str, put_u64, read_u64_le, unzigzag,
             zigzag,
         },
-        geo::{box_around, line_geometry, line_parts, narrowest_box},
     },
 };
 
@@ -3397,10 +3397,10 @@ fn add_delta(base: i32, delta: i64) -> Result<i32> {
 
 fn agreed_postcode(postcodes: &[String]) -> Option<String> {
     let first = postcodes.first()?;
-    let key = crate::text_index::compact_postcode(first)?;
+    let key = crate::pack::text_index::compact_postcode(first)?;
     postcodes
         .iter()
-        .all(|postcode| crate::text_index::compact_postcode(postcode).as_ref() == Some(&key))
+        .all(|postcode| crate::pack::text_index::compact_postcode(postcode).as_ref() == Some(&key))
         .then(|| first.trim().to_string())
 }
 

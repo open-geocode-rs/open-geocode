@@ -21,6 +21,7 @@ use open_geocode::{
     batch::{BatchOptions, Column, CoordinateJoinOptions, parse_field_groups, run_batch_geocode},
     bench::{
         BenchmarkFixture, PackBenchmarkOptions, PoiFixtureOptions, benchmark_pack,
+        geocode::{GeocodeBenchmarkOptions, benchmark_geocode},
         sample_poi_fixture,
     },
     builder::{
@@ -28,16 +29,17 @@ use open_geocode::{
         addresses::{
             AddressFile, AddressFiles, AddressSource, AddressSources, Coverage, address_file_meta,
             japan_chiban::JapanChiban,
+            openaddresses::{Collection, OpenAddresses},
         },
         build_planned_osm_pack, plan_osm_build,
     },
     calibration,
     cors::CorsOrigins,
-    geocode_bench::{GeocodeBenchmarkOptions, benchmark_geocode},
-    ids::{self, Catalogue},
     limits::Limits,
-    openaddresses::{Collection, OpenAddresses},
-    pack::{Reader, RowIndex},
+    pack::{
+        Reader, RowIndex,
+        ids::{self, Catalogue},
+    },
     parse::lattice::LatticeTagger,
     record::Layer,
     regions, resources,

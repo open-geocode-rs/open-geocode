@@ -6,8 +6,9 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::geo::point_geometry;
 use crate::{
     country::CountryCode,
+    geo::haversine_m,
     record::{DerivedSourceProvenance, PostcodeRecord},
-    util::{geo::haversine_m, text::collapse_whitespace},
+    util::text::collapse_whitespace,
 };
 
 use super::spill::Fields;

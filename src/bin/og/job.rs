@@ -5,7 +5,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread::{self, JoinHandle},
     time::Instant,
 };
 
@@ -13,13 +12,13 @@ use anyhow::{Context, Result};
 use open_geocode::{
     builder::{
         BuildObserver, BuildOsmOptions, BuildPlan, BuildStage, Leftover, LiveStage, StageUnit,
-        build_planned_osm_pack, plan_osm_build,
+        addresses::openaddresses::OpenAddresses, build_planned_osm_pack, plan_osm_build,
     },
     licences::OSM_DATASET,
-    openaddresses::OpenAddresses,
 };
 
 use crate::{
+    background::Background,
     format,
     home::{BuildRecord, Home, PackInfo},
     net,
@@ -140,8 +139,7 @@ pub(crate) struct BuildJob {
     pub progress: Arc<Progress>,
     pack: PathBuf,
     extracts: Vec<PathBuf>,
-    cancel: Arc<AtomicBool>,
-    handle: Option<JoinHandle<Result<Built>>>,
+    pub background: Background<Built>,
 }
 
 impl Progress {
@@ -194,62 +192,28 @@ impl BuildJob {
     }
 
     pub(crate) fn spawn(request: BuildRequest, home: Arc<Home>, progress: Arc<Progress>) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
         let pack = request.pack.clone();
         let extracts = request
             .inputs
             .iter()
             .map(|input| input.extract.clone())
             .collect();
-        let handle = {
+        let background = {
             let progress = Arc::clone(&progress);
-            let cancel = Arc::clone(&cancel);
-            thread::spawn(move || run(&request, &home, &progress, &cancel))
+            Background::spawn("build", move |cancel| {
+                run(&request, &home, &progress, cancel)
+            })
         };
         Self {
             progress,
             pack,
             extracts,
-            cancel,
-            handle: Some(handle),
+            background,
         }
-    }
-
-    pub(crate) fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-
-    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel)
     }
 
     pub(crate) fn touches(&self, pack: &Path, extract: &Path) -> bool {
         self.pack == pack || self.extracts.iter().any(|own| own == extract)
-    }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(JoinHandle::is_finished)
-    }
-
-    pub(crate) fn take(&mut self) -> Option<Result<Built>> {
-        if !self.is_finished() {
-            return None;
-        }
-        let handle = self.handle.take()?;
-        Some(
-            handle
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("the build stopped unexpectedly"))),
-        )
-    }
-}
-
-impl Drop for BuildJob {
-    fn drop(&mut self) {
-        self.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 

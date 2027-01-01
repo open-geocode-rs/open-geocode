@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    confidence::Agreement,
     error::Result,
     pack,
     record::Layer,
-    search::{Pass, TextSearchHit, sidecar},
+    search::{Pass, TextSearchHit, confidence::Agreement, sidecar},
 };
 
 pub const RANKER_VERSION: u32 = 1;

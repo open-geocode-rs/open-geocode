@@ -67,22 +67,24 @@ use crate::{
         qrank::QRank,
         report::{
             BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, QRankReport, ReportInput,
-            ResumeReport, SlashNumberCounts, SorterReport, StageReport, TimezoneReport,
+            ResumeReport, SlashNumberCounts, StageReport, TimezoneReport,
         },
         resume::{self, FORMAT_VERSION, FileStamp, Fingerprint, Found, Leftover, ResumeManifest},
     },
-    enclosing::AreaTags,
     extsort::{
         AdmittedSort, ExternalSorter, IndexedSpool, MergeRange, RangeMemory, RangedSort, RunState,
-        Scratch, ScratchFile, Sorted, SorterState, Spill, Spool, SpoolFile,
+        Scratch, ScratchFile, SortStats, Sorted, SorterState, Spill, Spool, SpoolFile,
     },
+    geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
     house::DISPUTED_HOUSE_RADIUS_M,
     memory::{MemoryBudget, Reservation},
     pack::{
         AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Content, Generation, InGeneration, NewSection,
         REJECTIONS_FILE, RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack, Sealing,
         Writer, WriterOptions,
+        enclosing::AreaTags,
         lookup_tables::{self, Halt, LookupTables, SectionBuild},
+        text_index::PostcodeAreas,
     },
     parse::lattice::{
         dictionary_key,
@@ -91,8 +93,6 @@ use crate::{
     pinned,
     record::{ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord, StreetRecord},
     resources::Resources,
-    text_index::PostcodeAreas,
-    util::geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
 };
 use book::{Book, BookFile, Lookup};
 use boundary::{
@@ -350,7 +350,7 @@ struct Run<'a> {
     elapsed_before: Duration,
     stages_before: Vec<StageReport>,
     build: Build,
-    sorted: BTreeMap<String, SorterReport>,
+    sorted: BTreeMap<String, SortStats>,
     scanned: Option<ScanCounts>,
     footprints: Vec<footprint::Footprint>,
     footprint_memory: Reservation,
@@ -1678,7 +1678,7 @@ impl<'a> Run<'a> {
             context_sorter(&self.scratch, &self.memory, self.budget),
         );
         self.sorted
-            .insert("place_points".to_string(), sorter_report(&points));
+            .insert("place_points".to_string(), points.stats());
         let mut staged = Spool::<PendingRecord>::create(&self.scratch, "place-points")?;
         for (at, pending) in points.finish()?.enumerate() {
             let pending = pending?;
@@ -2775,7 +2775,7 @@ impl<'a> Run<'a> {
         report.phases.parser_training_ms = parser_training_ms;
         report.phases.structured_index_ms = structured.elapsed().as_millis();
         for (name, sorted) in &self.sorted {
-            report.scratch.sorters.insert(name.clone(), sorted.clone());
+            report.scratch.sorters.insert(name.clone(), *sorted);
         }
         report.output.pack_bytes = stats.bytes;
         report.output.record_count = sealed.manifest().record_count;
@@ -3160,22 +3160,12 @@ fn overture_footprint(
     Ok(footprint)
 }
 
-fn sorter_report<T: Spill + Ord + Send + Sync + 'static>(
-    sorter: &ExternalSorter<T>,
-) -> SorterReport {
-    let stats = sorter.stats();
-    SorterReport {
-        items: stats.items,
-        runs: stats.runs,
-    }
-}
-
 fn sorted<T: Spill + Ord + Send + Sync + 'static>(
-    sorted: &mut BTreeMap<String, SorterReport>,
+    sorted: &mut BTreeMap<String, SortStats>,
     name: &str,
     sorter: ExternalSorter<T>,
 ) -> ExternalSorter<T> {
-    sorted.insert(name.to_string(), sorter_report(&sorter));
+    sorted.insert(name.to_string(), sorter.stats());
     sorter
 }
 
@@ -6727,7 +6717,7 @@ mod tests {
     #[test]
     fn one_cafe_mapped_twice_is_one_place_found_by_either_id() {
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
-        let catalogue = crate::ids::Catalogue::open(reader.container())
+        let catalogue = crate::pack::ids::Catalogue::open(reader.container())
             .expect("open")
             .expect("a catalogue");
         let find = |object_type, id| {
@@ -7579,7 +7569,7 @@ mod tests {
             ],
             "a street in a local board is named by its district, one in a town by the town"
         );
-        let catalogue = crate::ids::Catalogue::open(reader.container())
+        let catalogue = crate::pack::ids::Catalogue::open(reader.container())
             .expect("open")
             .expect("a catalogue");
         let found = |way: i64| {
@@ -7854,7 +7844,7 @@ mod tests {
 
         let memory = Reader::open(dir.join("memory")).expect("memory pack");
         let spilled = Reader::open(dir.join("spilled")).expect("spilled pack");
-        for (section, _) in crate::structured::SECTIONS {
+        for (section, _) in crate::search::structured::SECTIONS {
             let section_of = |pack: &Reader| {
                 let bytes = pack.container().raw_section(section).expect(section);
                 if section != "streets/meta" {
@@ -7871,7 +7861,7 @@ mod tests {
             .container()
             .sections()
             .keys()
-            .filter(|name| name.starts_with("parse/") || *name == crate::ids::SECTION)
+            .filter(|name| name.starts_with("parse/") || *name == crate::pack::ids::SECTION)
             .collect::<Vec<_>>();
         assert!(
             sorted.contains(
@@ -7880,7 +7870,7 @@ mod tests {
                     .to_string()
             )
         );
-        assert!(sorted.contains(&&crate::ids::SECTION.to_string()));
+        assert!(sorted.contains(&&crate::pack::ids::SECTION.to_string()));
         for section in sorted {
             assert_eq!(
                 memory
@@ -9049,8 +9039,9 @@ mod tests {
     #[test]
     fn an_address_takes_the_name_its_own_street_has_in_the_asked_language() {
         let pack = ADMIN.pack();
-        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
-            .expect("street index");
+        let streets =
+            crate::pack::spatial_index::Reader::open(pack.container(), pack.records().clone())
+                .expect("street index");
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let in_language = |code: &str| crate::api::Languages::parse(code).expect("language");
         let named = |common: &crate::api::Common| {
@@ -9125,8 +9116,9 @@ mod tests {
     #[test]
     fn a_translated_street_is_split_as_its_new_name() {
         let pack = ADMIN.pack();
-        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
-            .expect("street index");
+        let streets =
+            crate::pack::spatial_index::Reader::open(pack.container(), pack.records().clone())
+                .expect("street index");
         let parts = |code: &str| {
             let mut answer = reverse_at(4.002, 51.3003);
             let languages = crate::api::Languages::parse(code).expect("language");
@@ -9152,8 +9144,9 @@ mod tests {
     #[test]
     fn a_further_language_the_street_is_named_in_comes_back_as_a_translation() {
         let pack = ADMIN.pack();
-        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
-            .expect("street index");
+        let streets =
+            crate::pack::spatial_index::Reader::open(pack.container(), pack.records().clone())
+                .expect("street index");
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let found = |code: &str| {
             let mut hits = searcher
@@ -9238,8 +9231,9 @@ mod tests {
     #[test]
     fn a_house_tagged_with_another_name_of_its_street_takes_the_asked_one() {
         let pack = ADMIN.pack();
-        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
-            .expect("street index");
+        let streets =
+            crate::pack::spatial_index::Reader::open(pack.container(), pack.records().clone())
+                .expect("street index");
         let named = |code: &str| {
             let mut answer = reverse_at(-0.342, 39.4602);
             let languages = crate::api::Languages::parse(code).expect("language");

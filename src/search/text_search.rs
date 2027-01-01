@@ -2,6 +2,8 @@ use super::bounded::Scope;
 use super::placement::{Area, Tier};
 use super::*;
 
+use crate::geo::MIN_METRES_PER_DEGREE;
+
 const POINT_TOWN_REACH_M: f64 = 15_000.0;
 
 #[derive(Debug)]
@@ -14,8 +16,7 @@ pub(super) struct Reach {
 }
 
 fn around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
-    const METRES_PER_DEGREE: f64 = 110_000.0;
-    let lat_span = radius_m / METRES_PER_DEGREE;
+    let lat_span = radius_m / MIN_METRES_PER_DEGREE;
     let min_lat = (lat - lat_span).max(-90.0);
     let max_lat = (lat + lat_span).min(90.0);
     let cos = min_lat

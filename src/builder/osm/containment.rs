@@ -11,8 +11,7 @@ use memmap2::Mmap;
 use crate::{
     error::{IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
-    geo::Extent,
-    util::geo::{box_around, narrowest_box},
+    geo::{Extent, box_around, narrowest_box},
 };
 
 use super::locations::degrees;

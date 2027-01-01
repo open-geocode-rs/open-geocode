@@ -5,8 +5,8 @@ use std::{
 
 use crate::{
     error::Result,
+    geo::haversine_m,
     record::{Layer, place_rank},
-    util::geo::haversine_m,
 };
 
 use crate::{

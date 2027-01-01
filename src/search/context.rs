@@ -8,7 +8,7 @@ use tantivy::{
 };
 use tantivy_fst::automaton::AlwaysMatch;
 
-use crate::context_postings::{ContextPostings, Cursor};
+use crate::pack::context_postings::{ContextPostings, Cursor};
 
 #[derive(Clone, Debug)]
 pub(super) struct ContextTermQuery {
@@ -335,7 +335,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::{container::Bytes, context_postings};
+    use crate::{container::Bytes, pack::context_postings};
 
     struct Fixture {
         searcher: Searcher,

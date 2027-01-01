@@ -4,9 +4,9 @@ use rustc_hash::FxHashMap;
 
 use crate::util::fold::search_key;
 
-const STREET_TYPES: &str = include_str!("data/street_types.txt");
+use super::dictionary::{LIBPOSTAL_DIRECTIONALS, LIBPOSTAL_STREET_TYPES};
+
 const OFFICIAL_STREET_TYPES: &str = include_str!("data/official_street_types.txt");
-const DIRECTIONALS: &str = include_str!("data/directionals.txt");
 const CONCATENATED_SUFFIXES: &str = include_str!("data/concatenated_suffixes.txt");
 
 const MAX_SPELLINGS: usize = 8;
@@ -28,9 +28,9 @@ pub(super) fn abbreviations() -> &'static Abbreviations {
         let mut table = Abbreviations::default();
         let mut glued = FxHashMap::<String, BTreeSet<String>>::default();
         for (list, glues) in [
-            (STREET_TYPES, true),
+            (LIBPOSTAL_STREET_TYPES, true),
             (OFFICIAL_STREET_TYPES, true),
-            (DIRECTIONALS, false),
+            (LIBPOSTAL_DIRECTIONALS, false),
         ] {
             for (language, forms) in phrases(list) {
                 let [full, variants @ ..] = &forms[..] else {
@@ -50,7 +50,7 @@ pub(super) fn abbreviations() -> &'static Abbreviations {
                 }
             }
         }
-        for line in STREET_TYPES
+        for line in LIBPOSTAL_STREET_TYPES
             .lines()
             .chain(OFFICIAL_STREET_TYPES.lines())
             .filter(|line| !line.starts_with('#'))

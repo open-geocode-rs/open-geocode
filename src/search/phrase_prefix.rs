@@ -57,8 +57,9 @@ impl PhrasePrefix {
     ) -> tantivy::Result<Vec<SegmentPostings>> {
         let prefix = self.prefix.serialized_value_bytes();
         if let Some(grams) = self.grams
-            && std::str::from_utf8(prefix)
-                .is_ok_and(|prefix| prefix.chars().count() <= crate::text_index::PREFIX_GRAM_CHARS)
+            && std::str::from_utf8(prefix).is_ok_and(|prefix| {
+                prefix.chars().count() <= crate::pack::text_index::PREFIX_GRAM_CHARS
+            })
         {
             return Ok(reader
                 .inverted_index(grams)?
@@ -89,9 +90,9 @@ impl PhrasePrefix {
         let Some(grams) = self.grams else {
             return Ok(None);
         };
-        if !std::str::from_utf8(prefix)
-            .is_ok_and(|prefix| prefix.chars().count() <= crate::text_index::PREFIX_GRAM_CHARS)
-        {
+        if !std::str::from_utf8(prefix).is_ok_and(|prefix| {
+            prefix.chars().count() <= crate::pack::text_index::PREFIX_GRAM_CHARS
+        }) {
             return Ok(None);
         }
         let option = IndexRecordOption::WithFreqsAndPositions;
@@ -714,10 +715,13 @@ mod tests {
         for (at, value) in values.iter().enumerate() {
             let mut doc = TantivyDocument::default();
             doc.add_text(text, value);
-            doc.add_pre_tokenized_text(grams, crate::text_index::prefix_grams(value));
+            doc.add_pre_tokenized_text(grams, crate::pack::text_index::prefix_grams(value));
             if at % 3 == 0 {
                 doc.add_text(subset, value);
-                doc.add_pre_tokenized_text(subset_grams, crate::text_index::prefix_grams(value));
+                doc.add_pre_tokenized_text(
+                    subset_grams,
+                    crate::pack::text_index::prefix_grams(value),
+                );
             }
             writer.add_document(doc).unwrap();
         }

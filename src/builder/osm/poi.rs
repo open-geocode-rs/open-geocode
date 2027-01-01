@@ -437,7 +437,7 @@ pub(in crate::builder) fn same_imported_place(
         return false;
     }
     let Some(distance) = point_of(own)
-        .map(|[own_lon, own_lat]| crate::util::geo::haversine_m(own_lon, own_lat, lon, lat))
+        .map(|[own_lon, own_lat]| crate::geo::haversine_m(own_lon, own_lat, lon, lat))
         .filter(|distance| *distance <= OVERTURE_MATCH_RADIUS_M)
     else {
         return false;
@@ -598,7 +598,7 @@ fn matching_postcode(place: &Place) -> Option<String> {
 }
 
 pub(super) fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {
-    crate::util::geo::point_lon_lat(&place.geometry)
+    crate::geo::point_lon_lat(&place.geometry)
 }
 
 fn merge(leader: &mut PoiRecord, member: PoiRecord) {
@@ -931,7 +931,7 @@ mod tests {
 
     fn outlined(mut place: Place, half: f64) -> Place {
         let [lon, lat] = point_of(&place.record).expect("a point");
-        let (dx, dy) = (half / 66_660.0, half / crate::util::geo::METRES_PER_DEGREE);
+        let (dx, dy) = (half / 66_660.0, half / crate::geo::METRES_PER_DEGREE);
         let ring = vec![
             (lon - dx, lat - dy),
             (lon + dx, lat - dy),

@@ -2406,7 +2406,7 @@ Rejected.
 
 ### Narrowest box around parts leaves out the widest empty stretch of longitude
 
-Where. `narrowest_box` in `src/util/geo.rs`; `narrowest_extent` in `src/builder/osm/containment.rs`.
+Where. `narrowest_box` in `src/geo.rs`; `narrowest_extent` in `src/builder/osm/containment.rs`.
 
 The box around several rings or lines is the narrowest one.
 The widest stretch of longitude that no part reaches is left out, so parts on both sides of the antimeridian make a box that crosses it.

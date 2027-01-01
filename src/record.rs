@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
     country::CountryCode,
-    util::geo::{Entrance, Extent, point_lon_lat},
+    geo::{Entrance, Extent, point_lon_lat},
 };
 
 #[derive(Debug, Clone, PartialEq)]

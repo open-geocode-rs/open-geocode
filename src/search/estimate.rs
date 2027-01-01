@@ -21,14 +21,14 @@ use super::{
 use crate::{
     error::Result,
     feature_properties::Address,
-    pack::{self, Point, PointPrecision, RowIndex, Source, Summary},
-    record::labels,
+    pack::{
+        self, Point, PointPrecision, RowIndex, Source, Summary, spatial_index,
+        text_index::{base_house_number, street_search_text},
+    },
     record::{
         AddressComponents, DERIVED_FROM_ADDRESS_RECORDS, InterpolationAddressComponents, Layer,
-        PlaceLayer, PoiRecord, Record,
+        PlaceLayer, PoiRecord, Record, labels,
     },
-    spatial_index,
-    text_index::{base_house_number, street_search_text},
 };
 
 pub(super) struct Estimator<'a> {
@@ -281,7 +281,7 @@ impl Estimator<'_> {
             precision: PointPrecision::Estimated,
         });
         record.source = Source {
-            dataset: crate::tiger::DATASET.into(),
+            dataset: crate::pack::tiger::DATASET.into(),
             object_type: None,
             object_id: None,
             derived_from: None,

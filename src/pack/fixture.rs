@@ -74,10 +74,11 @@ impl PackFixture {
             sorter_bytes: usize::MAX,
             check_cancelled: &|| Ok(()),
         };
-        let index = crate::text_index::open_text_index(pack.container()).expect("text index");
+        let index = crate::pack::text_index::open_text_index(pack.container()).expect("text index");
         let files = sealed.generation().join("structured");
-        let mut sections = crate::structured::sections(&pack, &index, &files, &section_build)
-            .expect("street index");
+        let mut sections =
+            crate::search::structured::sections(&pack, &index, &files, &section_build)
+                .expect("street index");
         sections.push(super::ids::section(&pack, &section_build).expect("ids"));
         drop((index, pack));
         sealed.add_sections(sections).expect("sections");

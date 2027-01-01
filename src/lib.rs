@@ -24,6 +24,8 @@ pub mod error;
 #[doc(hidden)]
 pub mod extsort;
 mod feature_properties;
+#[doc(hidden)]
+pub mod geo;
 mod house;
 mod http;
 #[doc(hidden)]
@@ -52,21 +54,6 @@ mod stop;
 mod test_support;
 mod util;
 
-pub(crate) use self::address_template::lines as address_lines;
-#[doc(hidden)]
-pub use self::bench::geocode as geocode_bench;
-#[doc(hidden)]
-pub use self::builder::addresses::openaddresses;
 #[doc(hidden)]
 pub use self::http::{cors, limits};
-pub(crate) use self::pack::tiger;
-#[doc(hidden)]
-pub use self::pack::{
-    context, context_postings, enclosing, ids, records, spatial_index, text_index,
-};
-#[doc(hidden)]
-pub use self::search::{confidence, rank, structured};
-#[doc(hidden)]
-pub use self::util::geo;
-pub(crate) use self::util::iso;
 pub use error::{Error, Result};

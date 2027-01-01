@@ -94,13 +94,13 @@ pub(super) fn publish(
     if reader.manifest() != manifest {
         return Err(Error::ManifestMismatch);
     }
-    let text = crate::text_index::open_text_index(reader.container())?;
+    let text = crate::pack::text_index::open_text_index(reader.container())?;
     let searcher = text.reader()?.searcher();
     let mut covered = 0;
     for segment in searcher.segment_readers() {
         let counts = segment
             .fast_fields()
-            .u64(crate::text_index::RECORD_COUNT_FIELD)?;
+            .u64(crate::pack::text_index::RECORD_COUNT_FIELD)?;
         covered += (0..segment.max_doc())
             .filter_map(|doc| counts.first(doc))
             .sum::<u64>();
@@ -111,7 +111,7 @@ pub(super) fn publish(
         ));
     }
     drop(searcher);
-    crate::spatial_index::Reader::open(reader.container(), reader.records().clone())?;
+    crate::pack::spatial_index::Reader::open(reader.container(), reader.records().clone())?;
     drop((reader, text));
 
     sync_tree(generation)?;

@@ -118,11 +118,11 @@ struct ReverseRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct InputLocation {
-    address_id: Option<String>,
-    longitude: Option<f64>,
-    latitude: Option<f64>,
-    country: Option<String>,
+pub(super) struct InputLocation {
+    pub(super) address_id: Option<String>,
+    pub(super) longitude: Option<f64>,
+    pub(super) latitude: Option<f64>,
+    pub(super) country: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -482,8 +482,8 @@ async fn lookup_key(
     let code = country
         .map(country_code)
         .map(|code| code.to_ascii_uppercase())
-        .filter(|code| crate::iso::alpha3(code).is_some())
-        .or_else(|| crate::iso::alpha2_of_name(country?).map(str::to_string))
+        .filter(|code| crate::util::iso::alpha3(code).is_some())
+        .or_else(|| crate::util::iso::alpha2_of_name(country?).map(str::to_string))
         .or_else(|| {
             state
                 .searcher()

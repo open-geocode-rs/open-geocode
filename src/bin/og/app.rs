@@ -648,8 +648,10 @@ impl App {
             self.free_disk = resources::free_disk(&self.pack_dir());
             self.sampled = Instant::now();
         }
-        self.stopping_builds.retain(|job| !job.is_finished());
-        self.stopping_runs.retain(|run| !run.is_finished());
+        self.stopping_builds
+            .retain(|job| !job.background.is_finished());
+        self.stopping_runs
+            .retain(|run| !run.background.is_finished());
         self.tick_build();
         self.tick_batch();
         if self.batch_dirty {
@@ -683,7 +685,7 @@ impl App {
                 *printed += 1;
             }
         }
-        let outcome = job.take();
+        let outcome = job.background.take();
         self.push_flow(lines);
         let Some(outcome) = outcome else {
             return;
@@ -709,7 +711,7 @@ impl App {
         let Some(run) = &mut session.run else {
             return;
         };
-        let Some(outcome) = run.take() else {
+        let Some(outcome) = run.background.take() else {
             return;
         };
         match outcome {
@@ -788,7 +790,7 @@ impl App {
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             if let Some(job) = self.build.job() {
-                job.cancel();
+                job.background.cancel();
             }
             self.farewell.push("Cancelled.".to_string());
             self.quit = true;
@@ -1040,7 +1042,7 @@ impl App {
                 if let BuildView::Running { job, .. } =
                     std::mem::replace(&mut self.build, BuildView::Idle)
                 {
-                    job.cancel();
+                    job.background.cancel();
                     self.stopping_builds.push(job);
                 }
                 self.erase_flow();
@@ -1376,7 +1378,7 @@ impl App {
             if let Some(session) = &mut self.batch
                 && let Some(run) = session.run.take()
             {
-                run.cancel();
+                run.background.cancel();
                 self.stopping_runs.push(run);
             }
             self.batch_error = None;

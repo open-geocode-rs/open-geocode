@@ -219,8 +219,11 @@ fn formats() -> Vec<(String, u32)> {
     [
         ("checkpoint", FORMAT_VERSION),
         ("pack", pack::PACK_SCHEMA_VERSION),
-        ("records", crate::records::RECORDS_VERSION),
-        ("text index", crate::text_index::TEXT_INDEX_SCHEMA_VERSION),
+        ("records", crate::pack::records::RECORDS_VERSION),
+        (
+            "text index",
+            crate::pack::text_index::TEXT_INDEX_SCHEMA_VERSION,
+        ),
         (
             "build report",
             crate::builder::report::BUILD_REPORT_SCHEMA_VERSION,

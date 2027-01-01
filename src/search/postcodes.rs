@@ -210,7 +210,7 @@ impl Postcodes<'_> {
         }
         if postcode.explicit
             && hit.record.layer == Layer::Interpolation.as_str()
-            && hit.record.source.dataset == crate::tiger::DATASET
+            && hit.record.source.dataset == crate::pack::tiger::DATASET
             && let Some(own) = hit
                 .record
                 .address
@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn a_postcode_cannot_turn_another_street_into_the_written_house() {
         let dir = corpus("street-postcode", |writer| {
-            writer.set_postcode_areas(crate::text_index::PostcodeAreas::new([
+            writer.set_postcode_areas(crate::pack::text_index::PostcodeAreas::new([
                 ("41001".to_string(), [-81.0, 40.0]),
                 ("41002".to_string(), [-80.0, 40.0]),
             ]));

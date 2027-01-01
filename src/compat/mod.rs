@@ -22,9 +22,13 @@ use serde_json::Value;
 
 use crate::{
     api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
-    http::server::{self, AppState},
-    http::{house, problem::Problem, request_id::Logged},
-    ids::{self, RecordId},
+    http::{
+        house,
+        problem::Problem,
+        request_id::Logged,
+        server::{self, AppState},
+    },
+    pack::ids::{self, RecordId},
     record::Layer,
 };
 
@@ -997,7 +1001,7 @@ pub(crate) fn postal_lines(
     if country_code(context) == Some("US") {
         written.street = us_street(address).or(written.street);
     }
-    crate::address_lines::address_lines(layer, &written, context)
+    crate::address_template::lines::address_lines(layer, &written, context)
 }
 
 #[cfg(test)]

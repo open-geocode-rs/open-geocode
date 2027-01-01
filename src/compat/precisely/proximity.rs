@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     BODY_NOT_VALID, DistanceUnit, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code,
     found_status, given, invalid_request, read_json,
+    realtime::InputLocation,
     result::{self, Feature, Product},
 };
 use crate::compat::{Args, VendorError};
@@ -17,7 +18,7 @@ use crate::http::server::{self, AppState};
 #[derive(Debug, Deserialize)]
 struct ProximityRequest {
     preferences: Option<ProximityPreferences>,
-    location: Option<ProximityLocation>,
+    location: Option<InputLocation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -33,15 +34,6 @@ struct ProximityPreferences {
 struct Distance {
     value: Option<f64>,
     distance_unit: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProximityLocation {
-    address_id: Option<String>,
-    longitude: Option<f64>,
-    latitude: Option<f64>,
-    country: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

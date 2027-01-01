@@ -30,10 +30,10 @@ use crate::{
     pack::{
         Reader, RowIndex,
         lookup_tables::{CancelCheck, SectionBuild},
+        records,
     },
-    parse::types::Label,
+    parse::{lattice::NUMBER_MARKERS, types::Label},
     record::{AddressComponents, Layer, PlaceLayer, Record, context::AdminContextTuple},
-    records,
     resources::Resources,
     util::{
         codec::{
@@ -1171,7 +1171,6 @@ fn insert_area(groups: &mut Vec<Group>, label: Label, words: &Tokens) {
 }
 
 const QUERY_WORDS: &str = include_str!("../parse/lattice/data/query_words.txt");
-const NUMBER_MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
 const NUMBER_MARKER_SHARE: f64 = 0.2;
 
 fn number_markers(script: Script) -> &'static [&'static str] {
