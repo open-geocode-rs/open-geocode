@@ -15,12 +15,11 @@ use super::{
     search_key,
 };
 use crate::{
-    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{Scratch, ScratchFile, Spill},
     geo::dequantize,
-    pack::{self, Content, NewSection, RowIndex},
+    pack::{self, Content, NewSection, RowIndex, finishing::Work},
     util::{
         codec::{get_u64, put_u64, read_u64_le},
         geo::EARTH_RADIUS_M,

@@ -24,13 +24,13 @@ use crate::parse::lattice::{
 use crate::util::random::SplitMix64;
 use crate::{
     address_template::{self, Piece},
-    builder::{
-        finishing::{Check, Work},
-        plan::BASE_UNTRACKED_BYTES,
-    },
+    builder::plan::BASE_UNTRACKED_BYTES,
     extsort::{IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation, Spillable},
-    pack::{Reader, RowIndex},
+    pack::{
+        Reader, RowIndex,
+        finishing::{Check, Work},
+    },
     parse::types::Label,
     record::{AddressComponents, Layer, PlaceLayer, Record, context::AdminContextTuple},
     records,

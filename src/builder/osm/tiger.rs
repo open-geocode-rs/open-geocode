@@ -20,10 +20,10 @@ use self::{
 };
 use super::{boundary::envelope_from_rect, containment::along};
 use crate::{
-    builder::{finishing::Check, progress::Progress},
+    builder::progress::Progress,
     error::{Error, IoPathExt, Result},
     memory::{Budget, Reservation},
-    pack,
+    pack::{self, finishing::Check},
     record::Layer,
     search::road,
     spatial_index,

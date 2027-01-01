@@ -11,7 +11,7 @@ pub(crate) trait Answer {
 
 impl Answer for ForwardFeature {
     fn house(&self) -> Option<House> {
-        House::of(&self.properties.common, self.geometry.coordinates)
+        house_of(&self.properties.common, self.geometry.coordinates)
     }
 
     fn building(&mut self) -> &mut Option<Building> {
@@ -21,7 +21,7 @@ impl Answer for ForwardFeature {
 
 impl Answer for ReverseFeature {
     fn house(&self) -> Option<House> {
-        House::of(&self.properties.common, self.geometry.coordinates)
+        house_of(&self.properties.common, self.geometry.coordinates)
     }
 
     fn building(&mut self) -> &mut Option<Building> {
@@ -75,20 +75,18 @@ pub(crate) fn ask_again(
     (kept < asked && held >= ask && more > ask).then_some(more)
 }
 
-impl House {
-    fn of(common: &Common, point: [f64; 2]) -> Option<Self> {
-        if common.layer != Layer::Address {
-            return None;
-        }
-        Self::new(&common.address, common.accuracy, point)
+fn house_of(common: &Common, point: [f64; 2]) -> Option<House> {
+    if common.layer != Layer::Address {
+        return None;
     }
+    House::new(&common.address, common.accuracy, point)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::{Accuracy, Address};
-    use crate::builder::osm::DISPUTED_HOUSE_RADIUS_M;
+    use crate::feature_properties::DISPUTED_HOUSE_RADIUS_M;
 
     struct Copy {
         id: &'static str,

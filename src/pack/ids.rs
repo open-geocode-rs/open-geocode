@@ -8,11 +8,10 @@ use memmap2::{Mmap, MmapMut};
 use ph::fmph::{GOBuildConf, GOFunction};
 
 use crate::{
-    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ScratchFile, Spill, flushed},
-    pack::{self, Content, NewSection, RowIndex},
+    pack::{self, Content, NewSection, RowIndex, finishing::Work},
     record::ObjectType,
     records,
     util::{

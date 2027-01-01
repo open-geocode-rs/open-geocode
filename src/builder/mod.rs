@@ -1,5 +1,4 @@
 pub mod addresses;
-pub(crate) mod finishing;
 pub mod osm;
 mod places;
 
@@ -25,24 +24,3 @@ pub use report::{
     QRankReport, RejectedCounts, ResumeReport, ScannedCounts, ScratchReport, ValidationAuditCounts,
 };
 pub use resume::Leftover;
-
-impl crate::pack::InGeneration<crate::pack::Writer> {
-    pub fn finish(self) -> crate::Result<crate::pack::Manifest> {
-        let scratch = std::sync::Arc::clone(self.scratch());
-        let memory = std::sync::Arc::clone(&self.memory);
-        let sorter_bytes = self.sorter_bytes;
-        let (mut sealed, mut stats) = self.seal()?;
-        let lookups = finishing::Lookups::read(
-            &sealed.path(),
-            None,
-            &finishing::Work {
-                scratch: &scratch,
-                memory: &memory,
-                sorter_bytes,
-                check: &|| scratch.check_cancelled(),
-            },
-        )?;
-        lookups.add_to(&mut sealed, &mut stats, Vec::new(), Vec::new())?;
-        sealed.publish()
-    }
-}

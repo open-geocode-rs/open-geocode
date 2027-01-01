@@ -8,8 +8,8 @@ use super::{
     BuildStats, InGeneration, Manifest, Reader, RecordContext, RowIndex, SealedPack, Writer,
 };
 use crate::{
-    builder::finishing::Work,
     memory::Budget,
+    pack::finishing::Work,
     record::{PlaceLayer, PlaceRecord, Record, context::AdminContextTuple},
 };
 
