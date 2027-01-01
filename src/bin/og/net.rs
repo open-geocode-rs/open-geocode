@@ -13,7 +13,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use md5::{Digest, Md5};
-use open_geocode::error::BuildCancelled;
 use serde::Deserialize;
 use ureq::{Agent, ResponseExt, http::Response};
 
@@ -371,7 +370,7 @@ fn fetch(
     loop {
         if cancel.load(Ordering::Relaxed) {
             file.flush()?;
-            return Err(BuildCancelled.into());
+            return Err(open_geocode::Error::Cancelled.into());
         }
         match chunks.recv_timeout(POLL) {
             Ok(Ok(chunk)) => {
@@ -418,7 +417,7 @@ pub(crate) fn check_md5(
     let mut done = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err(BuildCancelled.into());
+            return Err(open_geocode::Error::Cancelled.into());
         }
         let read = reader
             .read(&mut buffer)
@@ -463,7 +462,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{job::cancelled, test_support::TempDir};
 
     #[derive(Clone)]
     enum Answer {
@@ -621,6 +620,28 @@ mod tests {
             200
         ));
         assert!(!range_past_end_is_complete(None, 200));
+    }
+
+    #[test]
+    fn a_download_or_a_checksum_stopped_when_asked_is_a_cancel() {
+        let server = Server::start();
+        server.route("/kosovo-latest.osm.pbf", Answer::Body(b"kosovo".to_vec()));
+        let published = Published {
+            url: server.url("/kosovo-latest.osm.pbf"),
+            md5: md5_hex(b"kosovo"),
+        };
+        let dir = TempDir::new("og-cancelled-download");
+        let path = dir.join("kosovo.osm.pbf");
+        fs::write(&path, "kosovo").expect("write the extract");
+        let cancel = AtomicBool::new(true);
+
+        let download =
+            download(&published, &path, &cancel, |_, _| {}).expect_err("a stopped download");
+        let checksum =
+            check_md5(&path, &published.md5, &cancel, |_| {}).expect_err("a stopped checksum");
+
+        assert!(cancelled(&download), "{download:#}");
+        assert!(cancelled(&checksum), "{checksum:#}");
     }
 
     #[test]
