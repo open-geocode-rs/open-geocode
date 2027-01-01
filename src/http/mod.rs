@@ -12,6 +12,7 @@ pub(crate) mod openapi;
 pub(crate) mod param;
 pub(crate) mod problem;
 pub(crate) mod request_id;
+pub(crate) mod revalidate;
 pub(crate) mod server;
 pub(crate) mod shutdown;
 #[cfg(test)]

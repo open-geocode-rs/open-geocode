@@ -4050,6 +4050,30 @@ Rejected.
 - **List the headers a page may send.** A list held `Content-Type` and `Accept`, and refused `X-Goog-FieldMask`, which the Google-compatible API needs, and `Prefer`, which the TypeScript client sends with a job.
 - **Leave it to a proxy.** A page under development often has none, and a browser then blocks every call its address box makes to og.
 
+### A repeated lookup is answered from its ETag before it is searched
+
+Where. `revalidate` and `AnswerSource` in `src/http/revalidate.rs`.
+
+A lookup's answer depends only on the program, the Pack, the models fitted beside it and the URL, so its `ETag` is made from those and is known before the search.
+A client that sends the tag back gets a 304 and no search runs.
+The program is told apart by its path, size and time of change, since builds between two releases share a version and can answer differently.
+The models are read as bytes, since `geocode calibrate` can refit them while the Pack keeps its fingerprint.
+Servers running the same image and Pack give the same tag, so a client may ask any of them.
+`Cache-Control: no-cache` lets a client keep an answer but makes it ask each time, so an update of og or the Pack shows at once.
+Batches, jobs, errors and the vendor-compatible APIs carry no tag.
+
+Rejected.
+
+- **Let a client reuse an answer for a set time.** After the Pack changed, a browser still showed Paris in Texas for "Paris" where the new Pack leads with Paris in France.
+- **Make the tag from the crate version.** The Docker image `latest` follows `main`, so its answers changed while the version and the tag did not.
+- **Make the tag from the answer.** It never goes stale by mistake, but every repeat costs a full search.
+- **Take `If-None-Match: *` as a match.** It turned the 400 for an empty query into a 304.
+
+Evidence.
+
+On 3,637 different lookups in Luxembourg the median search took 3.4 ms on `/geocode`, 9.9 ms on `/autocomplete`, 16.9 ms on `/places` and 2.1 ms on `/reverse`, and a repeat answered from its tag took 0.7 ms on each.
+Four servers gave the same bytes for every one of them, and no two lookups shared a tag.
+
 ### Problem Details for 404 and 405
 
 Where. `not_found` and `method_not_allowed` in `src/http/method.rs`.

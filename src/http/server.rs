@@ -36,6 +36,7 @@ use crate::{
         param::Param,
         problem::{InvalidParam, Problem},
         request_id::ErrorLog,
+        revalidate::{AnswerSource, revalidate},
         version,
     },
     ids::{self, Catalogue, RecordId},
@@ -75,6 +76,7 @@ pub(crate) struct AppState {
     hook_hosts: Arc<[String]>,
     public_url: Option<Arc<str>>,
     callers: Arc<Callers>,
+    answer_source: AnswerSource,
 }
 
 const REMEMBERED_CALLERS: usize = 4_096;
@@ -84,6 +86,7 @@ type Callers = ReadMemo<(u64, u64), Arc<crate::search::Caller>>;
 impl AppState {
     pub(crate) fn open(path: &Path, jobs: &Path, limits: Limits) -> Result<Self> {
         let pack = Arc::new(Reader::open(path)?);
+        let answer_source = AnswerSource::of(&std::env::current_exe()?, &pack)?;
         let resources = Resources::probe();
         pack.container()
             .advise_random_reads(resources.available_memory_bytes);
@@ -123,7 +126,12 @@ impl AppState {
             hook_hosts: Arc::from([]),
             public_url: None,
             callers: Arc::new(Callers::holding(REMEMBERED_CALLERS)),
+            answer_source,
         })
+    }
+
+    pub(crate) fn answer_source(&self) -> AnswerSource {
+        self.answer_source
     }
 
     pub(crate) fn with_hook_hosts(mut self, hosts: Vec<String>) -> Self {
@@ -336,11 +344,13 @@ pub(crate) struct Named<R> {
 
 pub(crate) fn native_router(state: &AppState) -> Router<AppState> {
     let max_body = state.limits().max_batch_body_bytes();
-    Router::new()
+    let lookups = Router::new()
         .route("/places", batchable(places, places_batch, max_body))
         .route("/autocomplete", get_only(autocomplete))
         .route("/geocode", batchable(geocode, geocode_batch, max_body))
         .route("/reverse", batchable(reverse, reverse_batch, max_body))
+        .route_layer(middleware::from_fn_with_state(state.clone(), revalidate));
+    lookups
         .route("/jobs", only(MethodFilter::POST, "POST", jobs::create))
         .route(
             "/jobs/{id}",
@@ -12763,6 +12773,86 @@ pub(crate) mod router_tests {
         )
         .await;
         assert!(tiny.headers.get(header::CONTENT_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_the_client_still_holds_is_answered_without_its_body() {
+        let (_jobs, router) = king_router("revalidate");
+        for uri in [
+            "/geocode?q=10%20King%20Street",
+            "/places?q=King%20Street",
+            "/autocomplete?q=King",
+            "/reverse?lon=-79&lat=43",
+        ] {
+            let first = send(&router, request("GET", uri)).await;
+            assert_eq!(first.status, StatusCode::OK, "{uri}");
+            assert_eq!(first.header("cache-control"), Some("no-cache"));
+            let etag = first.header("etag").expect("an etag");
+
+            for held in [etag.to_string(), format!("W/\"0\", {etag}")] {
+                let again = send(
+                    &router,
+                    with_headers(
+                        "GET",
+                        uri,
+                        &[("if-none-match", &held), ("accept-encoding", "gzip")],
+                    ),
+                )
+                .await;
+                assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{uri}");
+                assert!(again.body.is_empty());
+                assert_eq!(again.header("etag"), Some(etag));
+                assert_eq!(again.header("cache-control"), Some("no-cache"));
+                assert_eq!(again.header("vary"), Some("accept-encoding"));
+            }
+
+            let another = send(
+                &router,
+                with_headers("GET", &format!("{uri}&limit=1"), &[("if-none-match", etag)]),
+            )
+            .await;
+            assert_eq!(another.status, StatusCode::OK, "{uri}");
+            assert_ne!(another.header("etag"), Some(etag));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_answer_to_a_lookup_carries_an_etag() {
+        let (_jobs, router) = king_router("revalidate-others");
+        for (method, uri, status) in [
+            ("GET", "/geocode?q=", StatusCode::BAD_REQUEST),
+            ("GET", "/reverse?lon=999&lat=0", StatusCode::BAD_REQUEST),
+            ("POST", "/geocode", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("GET", "/jobs/none", StatusCode::NOT_FOUND),
+            ("GET", "/readyz", StatusCode::OK),
+            ("GET", "/version", StatusCode::OK),
+        ] {
+            let reply = send(
+                &router,
+                with_headers(method, uri, &[("if-none-match", "*")]),
+            )
+            .await;
+            assert_eq!(reply.status, status, "{method} {uri}");
+            assert_eq!(reply.header("etag"), None, "{method} {uri}");
+            assert_eq!(reply.header("cache-control"), None, "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_held_from_another_pack_is_searched_again() {
+        let uri = "/geocode?q=10%20King%20Street";
+        let (_jobs, king) = king_router("revalidate-king");
+        let (_restarted_jobs, restarted) = king_router("revalidate-restarted");
+        let (_other_jobs, other) = features_router("revalidate-other");
+        let first = send(&king, request("GET", uri)).await;
+        let held = [("if-none-match", first.header("etag").expect("an etag"))];
+        for (router, status) in [
+            (restarted, StatusCode::NOT_MODIFIED),
+            (other, StatusCode::OK),
+        ] {
+            let again = send(&router, with_headers("GET", uri, &held)).await;
+            assert_eq!(again.status, status);
+        }
     }
 
     #[tokio::test]

@@ -70,7 +70,7 @@ use crate::{
 pub mod confidence;
 pub mod rank;
 pub(crate) mod road;
-mod sidecar;
+pub(crate) mod sidecar;
 pub mod structured;
 
 #[derive(Clone)]
