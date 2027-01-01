@@ -78,6 +78,11 @@ Options:
           
           [default: 127.0.0.1:8080]
 
+      --cors-origin <ORIGIN>
+          An origin whose web pages may call this server from a browser, such as `https://app.example.com`, or `*` for any. Repeat it, or comma-separate it, for more. None by default: a browser then keeps the server's answers from every page served from another origin
+          
+          [env: OG_CORS_ORIGINS]
+
   -h, --help
           Print help
 

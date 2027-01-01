@@ -20,6 +20,18 @@ To listen on another address or port, use `--bind`.
 og serve canada-ontario --bind 0.0.0.0:8080
 ```
 
+## `--cors-origin`
+
+A browser keeps og's answers from a web page served from another origin, such as `https://app.example.com` calling `https://geo.example.com`.
+To let a page call og directly, name its origin.
+
+```sh
+og serve canada-ontario --cors-origin https://app.example.com
+```
+
+Repeat it for more origins, or pass `*` to allow any.
+You don't need it when a proxy serves the page and og from one origin, or when your backend calls og.
+
 ## Endpoints
 
 og serves `/geocode`, `/places`, `/autocomplete` and `/reverse` for geocoding, `/jobs` for CSV files, `/healthz` and `/readyz` for health, `/version` for the build and pack it is serving, and `/openapi.json` for its contract.
